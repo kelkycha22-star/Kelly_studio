@@ -593,6 +593,23 @@ select:focus-visible {
   box-shadow: 0 6px 16px rgba(122, 102, 204, 0.26);
 }
 
+.msg__link {
+  color: var(--lavender-700);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.msg__link:hover {
+  color: var(--lavender-600);
+}
+
+.msg--own .msg__link {
+  color: #fff;
+  text-decoration-color: rgba(255, 255, 255, 0.8);
+}
+
 .chat-composer {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -839,6 +856,14 @@ select:focus-visible {
   min-width: 128px;
 }
 
+.todo-form__detail {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
 .board {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -933,6 +958,98 @@ select:focus-visible {
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
   color: var(--muted);
+}
+
+.todo--has-detail {
+  cursor: pointer;
+}
+
+.todo--has-detail:hover {
+  border-color: var(--lavender-200);
+}
+
+.todo__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  margin-top: -3px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--lavender-700);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.todo__toggle:hover {
+  text-decoration: underline;
+}
+
+.todo__toggle:focus-visible {
+  outline: 2px solid var(--lavender);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.todo__toggleIcon {
+  display: inline-block;
+  font-size: 0.7rem;
+  transition: transform 0.16s ease;
+}
+
+.todo__toggle[aria-expanded="true"] .todo__toggleIcon {
+  transform: rotate(180deg);
+}
+
+.todo__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: -2px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-strong);
+  cursor: default;
+}
+
+.todo__detailText {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.todo__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.todo__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 1px solid var(--lavender-200);
+  background: var(--lavender-50);
+  color: var(--lavender-700);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.todo__link:hover {
+  background: var(--lavender-100);
+  border-color: var(--lavender);
 }
 
 .todo__meta {

@@ -171,13 +171,20 @@ function buildDemoData() {
   return {
     messages: [
       { id: 'demo-1', sender: 'bibi',   text: '좋은 아침이에요, Kelly님! 오늘 할 일을 정리해서 여기에 올려 둘게요.', ts: now - 52 * min },
-      { id: 'demo-2', sender: 'claude', text: '진행 중인 기획안 초안을 다듬어서 공유할게요. 의견 주시면 좋겠어요.', ts: now - 41 * min },
+      { id: 'demo-2', sender: 'claude', text: '진행 중인 기획안 초안을 다듬어서 공유할게요. 의견 주시면 좋겠어요. 초안: https://example.com/kelly-studio/draft', ts: now - 41 * min },
       { id: 'demo-3', sender: 'lucia',  text: '콘텐츠 아이디어가 떠올라서 메모해 뒀어요. 할일 보드에도 추가해 둘게요.', ts: now - 33 * min },
       { id: 'demo-4', sender: 'kelly',  text: '셋 다 고마워요. 할일 보드에 하나씩 올려서 같이 확인해요.', ts: now - 21 * min },
     ],
     todos: [
-      { id: 'demo-t1', title: '주간 일정 정리하기', assignee: 'bibi',   status: 'doing', createdAt: now - 3 * 3600000 },
-      { id: 'demo-t2', title: '기획안 초안 다듬기', assignee: 'claude', status: 'todo',  createdAt: now - 2 * 3600000 },
+      {
+        id: 'demo-t1', title: '주간 일정 정리하기', assignee: 'bibi', status: 'doing', createdAt: now - 3 * 3600000,
+        detail: '월요일 오전: 주간 회의 준비\n화요일: 일정 확인 및 정리\n금요일: 주말 계획 점검',
+        links: [{ label: '주간 일정 예시 문서', url: 'https://example.com/kelly-studio/weekly-plan' }],
+      },
+      {
+        id: 'demo-t2', title: '기획안 초안 다듬기', assignee: 'claude', status: 'todo', createdAt: now - 2 * 3600000,
+        detail: '초안 1차 다듬기 완료\n다음 단계: 의견 반영 후 2차 수정',
+      },
       { id: 'demo-t3', title: '콘텐츠 아이디어 메모 정리', assignee: 'lucia', status: 'done', createdAt: now - 5 * 3600000 },
     ],
   };
@@ -198,6 +205,24 @@ function snapshotToMessages(val) {
     .sort((a, b) => (a.ts - b.ts) || a.id.localeCompare(b.id));
 }
 
+function sanitizeTodoLinks(raw) {
+  if (!raw || typeof raw !== 'object') return [];
+  const items = Array.isArray(raw) ? raw : Object.values(raw);
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const url = typeof item.url === 'string' ? item.url.trim() : '';
+    if (!url || url.length > 2000) continue;
+    let parsed;
+    try { parsed = new URL(url); } catch (_err) { continue; }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+    const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 80) : parsed.hostname;
+    out.push({ label, url: parsed.href });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 function snapshotToTodos(val) {
   if (!val || typeof val !== 'object') return [];
   return Object.entries(val)
@@ -208,6 +233,8 @@ function snapshotToTodos(val) {
       assignee: typeof v.assignee === 'string' && v.assignee.trim() ? v.assignee.trim().slice(0, 32) : 'kelly',
       status: COLUMNS.some((c) => c.id === v.status) ? v.status : 'todo',
       createdAt: typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? v.createdAt : 0,
+      detail: typeof v.detail === 'string' ? v.detail.trim().slice(0, 2000) : '',
+      links: sanitizeTodoLinks(v.links),
     }))
     .sort((a, b) => (a.createdAt - b.createdAt) || a.id.localeCompare(b.id));
 }
@@ -311,6 +338,55 @@ function senderInfo(sender) {
   };
 }
 
+const URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
+const URL_TRAILING_PUNCT = '.,;:!?…';
+
+function trimUrlTail(raw) {
+  let url = raw;
+  for (;;) {
+    if (!url) return url;
+    const last = url[url.length - 1];
+    if (URL_TRAILING_PUNCT.includes(last)) { url = url.slice(0, -1); continue; }
+    if (last === ')') {
+      const opens = (url.match(/\(/g) || []).length;
+      const closes = (url.match(/\)/g) || []).length;
+      if (closes > opens) { url = url.slice(0, -1); continue; }
+    }
+    return url;
+  }
+}
+
+/** 텍스트 안의 http(s) URL을 텍스트 노드 + 안전한 <a>로만 조립한다(innerHTML 사용 안 함). */
+function appendLinkifiedText(root, text) {
+  const str = String(text ?? '');
+  URL_RE.lastIndex = 0;
+  let cursor = 0;
+  let match;
+  while ((match = URL_RE.exec(str)) !== null) {
+    const url = trimUrlTail(match[0]);
+    let href = '';
+    if (url.length > 8) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') href = parsed.href;
+      } catch (_err) { href = ''; }
+    }
+    if (!href) continue;
+    const start = match.index;
+    if (start > cursor) root.appendChild(document.createTextNode(str.slice(cursor, start)));
+    const a = document.createElement('a');
+    a.className = 'msg__link';
+    a.textContent = url;
+    a.setAttribute('href', href);
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    root.appendChild(a);
+    cursor = start + url.length;
+    URL_RE.lastIndex = cursor;
+  }
+  if (cursor < str.length) root.appendChild(document.createTextNode(str.slice(cursor)));
+}
+
 function buildMessageEl(msg) {
   const person = senderInfo(msg.sender);
   const node = $('#tpl-message').content.firstElementChild.cloneNode(true);
@@ -322,7 +398,9 @@ function buildMessageEl(msg) {
   const name = $('.msg__name', node);
   name.textContent = person.role && msg.sender !== 'kelly' ? `${person.name} · ${person.role}` : person.name;
   $('.msg__time', node).textContent = formatTime(msg.ts);
-  $('.msg__bubble', node).textContent = msg.text;
+  const bubble = $('.msg__bubble', node);
+  bubble.replaceChildren();
+  appendLinkifiedText(bubble, msg.text);
   return node;
 }
 
@@ -388,6 +466,25 @@ function renderChat() {
 
 /* ---------- 할일 보드 ---------- */
 
+// 펼쳐 둔 할일 카드 id. 다시 렌더링돼도 펼침 상태를 유지한다.
+const expandedTodoIds = new Set();
+let todoDetailSeq = 0;
+
+function setTodoExpanded(card, open) {
+  const btn = $('.todo__toggle', card);
+  const panel = $('.todo__detail', card);
+  if (!btn || !panel) return;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const label = $('.todo__toggleText', btn);
+  if (label) label.textContent = open ? '세부내역 닫기' : '세부내역 보기';
+  panel.hidden = !open;
+  const id = card.dataset.todoId;
+  if (id) {
+    if (open) expandedTodoIds.add(id);
+    else expandedTodoIds.delete(id);
+  }
+}
+
 function buildTodoEl(todo, interactive) {
   const person = senderInfo(todo.assignee);
   const node = $('#tpl-todo').content.firstElementChild.cloneNode(true);
@@ -398,6 +495,43 @@ function buildTodoEl(todo, interactive) {
   assignee.style.setProperty('--mc', person.dot);
   $('.todo__assigneeName', node).textContent = person.name;
   $('.todo__time', node).textContent = formatTime(todo.createdAt);
+
+  // 세부내역(detail)과 결과 링크(links): 있을 때만 토글 버튼·패널을 보여 준다.
+  const detailText = typeof todo.detail === 'string' ? todo.detail.trim() : '';
+  const links = sanitizeTodoLinks(todo.links);
+  const toggleBtn = $('.todo__toggle', node);
+  const detailPanel = $('.todo__detail', node);
+  if (detailText || links.length) {
+    node.dataset.todoId = todo.id;
+    node.classList.add('todo--has-detail');
+    const detailId = `todoDetail-${++todoDetailSeq}`;
+    detailPanel.id = detailId;
+    toggleBtn.hidden = false;
+    toggleBtn.setAttribute('aria-controls', detailId);
+
+    const textEl = $('.todo__detailText', detailPanel);
+    if (detailText) textEl.textContent = detailText;
+    else textEl.remove();
+
+    const linksEl = $('.todo__links', detailPanel);
+    if (links.length) {
+      for (const link of links) {
+        const a = document.createElement('a');
+        a.className = 'todo__link';
+        a.setAttribute('href', link.url);
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = `${link.label} ↗`;
+        linksEl.appendChild(a);
+      }
+    } else {
+      linksEl.remove();
+    }
+    setTodoExpanded(node, expandedTodoIds.has(todo.id));
+  } else {
+    toggleBtn.remove();
+    detailPanel.remove();
+  }
 
   const actions = $('.todo__actions', node);
   if (!interactive) {
@@ -951,7 +1085,7 @@ function updateModeUi() {
   const chatHint = $('#chatHint');
   if (chatHint) chatHint.hidden = connected;
 
-  for (const id of ['todoTitle', 'todoAssignee', 'todoAddBtn']) {
+  for (const id of ['todoTitle', 'todoDetail', 'todoAssignee', 'todoAddBtn']) {
     const node = document.getElementById(id);
     if (node) node.disabled = !connected;
   }
@@ -1289,12 +1423,17 @@ function bindEvents() {
       }
       const assigneeEl = $('#todoAssignee');
       const assignee = Object.prototype.hasOwnProperty.call(PEOPLE, assigneeEl.value) ? assigneeEl.value : 'kelly';
+      const detailEl = $('#todoDetail');
+      const detail = detailEl ? detailEl.value.trim() : '';
+      const body = { title: title.slice(0, 80), assignee, status: 'todo', createdAt: Date.now() };
+      if (detail) body.detail = detail.slice(0, 1000);
       try {
         await dbFetch(`${DB_ROOT}/todos`, {
           method: 'POST',
-          body: { title: title.slice(0, 80), assignee, status: 'todo', createdAt: Date.now() },
+          body,
         });
         titleEl.value = '';
+        if (detailEl) detailEl.value = '';
         titleEl.focus();
       } catch (err) {
         handleWriteError(err, '할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
@@ -1307,20 +1446,35 @@ function bindEvents() {
   if (board) {
     board.addEventListener('click', async (event) => {
       const btn = event.target.closest('button[data-action]');
-      if (!btn || !canWrite()) return;
-      const action = btn.dataset.action;
-      const id = btn.dataset.id;
-      if (!id) return;
-      try {
-        if (action === 'delete') {
-          if (!confirm('이 할일을 삭제할까요?')) return;
-          await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        } else if (COLUMNS.some((c) => c.id === action)) {
-          await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: action } });
+      if (btn) {
+        if (!canWrite()) return;
+        const action = btn.dataset.action;
+        const id = btn.dataset.id;
+        if (!id) return;
+        try {
+          if (action === 'delete') {
+            if (!confirm('이 할일을 삭제할까요?')) return;
+            await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          } else if (COLUMNS.some((c) => c.id === action)) {
+            await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: action } });
+          }
+        } catch (err) {
+          handleWriteError(err, '할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
         }
-      } catch (err) {
-        handleWriteError(err, '할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+        return;
       }
+
+      // 카드 본문·토글 버튼 → 세부내역 펼치기/접기 (링크·상세 내용·상태 버튼 클릭은 제외)
+      const card = event.target.closest('.todo');
+      if (!card || !card.classList.contains('todo--has-detail')) return;
+      if (event.target.closest('a')) return;
+      if (event.target.closest('.todo__detail')) return;
+      if (event.target.closest('.todo__actions')) return;
+      if (event.target.closest('button') && !event.target.closest('.todo__toggle')) return;
+      if (window.getSelection && String(window.getSelection())) return;
+      const toggleBtn = $('.todo__toggle', card);
+      const isOpen = toggleBtn && toggleBtn.getAttribute('aria-expanded') === 'true';
+      setTodoExpanded(card, !isOpen);
     });
   }
 

@@ -130,6 +130,8 @@
           <option value="lucia">루시아 · 뮤즈</option>
         </select>
         <button id="todoAddBtn" class="btn btn--primary" type="submit">추가</button>
+        <label class="sr-only" for="todoDetail">세부내역 (선택)</label>
+        <textarea id="todoDetail" class="input todo-form__detail" rows="2" maxlength="1000" placeholder="세부내역 (선택 · 여러 줄 입력 가능)"></textarea>
       </form>
       <p id="todoHint" class="hint hint--todo" hidden>데모 모드에서는 보기만 돼요. <button type="button" class="link-btn" data-goto="settings">연동 설정</button>에서 Firebase를 연결하면 할일을 추가하고 실시간으로 공유할 수 있어요.</p>
       <div id="todoBoard" class="board" aria-live="polite"></div>
@@ -305,6 +307,14 @@
   <template id="tpl-todo">
     <article class="todo">
       <h4 class="todo__title"></h4>
+      <button type="button" class="todo__toggle" aria-expanded="false" hidden>
+        <span class="todo__toggleText">세부내역 보기</span>
+        <span class="todo__toggleIcon" aria-hidden="true">▾</span>
+      </button>
+      <div class="todo__detail" hidden>
+        <p class="todo__detailText"></p>
+        <div class="todo__links"></div>
+      </div>
       <div class="todo__meta">
         <span class="todo__assignee"><span class="dot" aria-hidden="true"></span><span class="todo__assigneeName"></span></span>
         <time class="todo__time"></time>
