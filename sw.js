@@ -1,6 +1,6 @@
 /* Kelly 스튜디오 — service worker (offline shell) */
 
-const CACHE_NAME = 'kelly-studio-v1';
+const CACHE_NAME = 'kelly-studio-v2';
 const APP_SHELL = [
   './',
   './index.html',

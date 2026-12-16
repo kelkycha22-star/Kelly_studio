@@ -1,19 +1,26 @@
 /* Kelly 스튜디오 — app.js
  *
- * - 정적 페이지(GitHub Pages) 하나로 동작한다.
- * - Firebase Realtime Database 주소와 Claude API 키는 이 브라우저의
- *   localStorage에만 저장된다. 서버로 보내거나 저장소 코드에 쓰지 않는다.
- * - 채팅/할일/멤버 상태는 Firebase의 `studio` 경로 아래에서 실시간(onValue)으로 동기화된다.
+ * - 정적 페이지(GitHub Pages) 하나로 동작한다. 빌드·외부 SDK 없음.
+ * - Firebase Realtime Database 주소·Web API Key·로그인 토큰·Claude API 키는
+ *   이 브라우저의 localStorage에만 저장된다. 저장소 코드나 서버로 보내지 않는다.
+ * - Firebase DB 주소와 Web API Key가 저장되어 있으면 **이메일/비밀번호 로그인**을
+ *   거쳐야만 채팅·할일을 읽고 쓸 수 있다(잠금 화면).
+ * - 인증: Identity Toolkit REST(순수 fetch)
+ * - 데이터: Realtime Database REST + SSE 스트림. 모든 요청에 `?auth=<idToken>`을 붙인다.
  */
 
-const FIREBASE_VERSION = '10.12.2';
-const FIREBASE_APP_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-app.js`;
-const FIREBASE_DB_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-database.js`;
-
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
+const STORAGE_KEY_API = 'kellyStudio.firebaseApiKey';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
+const STORAGE_KEY_AUTH = 'kellyStudio.auth';
+
 const DB_ROOT = 'studio';
 const CONNECT_TIMEOUT_MS = 12000;
+const TOKEN_MARGIN_MS = 5 * 60 * 1000; // 만료 5분 전에 미리 갱신
+const SESSION_TICK_MS = 60 * 1000;
+
+const IDENTITY_SIGNIN_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword';
+const SECURETOKEN_URL = 'https://securetoken.googleapis.com/v1/token';
 
 /* ---------- 사람들 ---------- */
 
@@ -119,8 +126,9 @@ function dayLabelOf(ts) {
 /* ---------- 상태 ---------- */
 
 const state = {
-  mode: 'demo', // 'demo' | 'connected'
+  mode: 'demo', // 'demo' | 'setup' | 'locked' | 'connected'
   fbUrl: '',
+  apiKey: '',
   activeTab: 'chat',
   conn: 'demo',
   connMessage: '',
@@ -131,7 +139,15 @@ let todos = [];
 let memberData = {};
 let loaded = { messages: false, todos: false, members: false };
 
-const fb = { app: null, db: null, mods: null, unsubs: [], gen: 0 };
+/** 로그인 세션(이 브라우저에만 보관). 토큰 값은 화면·로그에 남기지 않는다. */
+let auth = { idToken: '', refreshToken: '', expiresAt: 0, email: '' };
+
+const rt = {
+  gen: 0,
+  streams: [],
+  lastRefreshAt: 0,
+  permissionDenied: false,
+};
 
 const conn = {
   connected: false,
@@ -172,7 +188,7 @@ function buildDemoData() {
   };
 }
 
-/* ---------- Firebase 스냅샷 정규화 ---------- */
+/* ---------- 스냅샷 정규화 ---------- */
 
 function snapshotToMessages(val) {
   if (!val || typeof val !== 'object') return [];
@@ -220,7 +236,7 @@ function snapshotToMembers(val) {
 
 function getMemberStatus(id) {
   const m = MEMBERS[id];
-  if (state.mode === 'demo') {
+  if (state.mode === 'demo' || state.mode === 'setup') {
     return { label: STATUS_META[m.demoStatus].label, tone: m.demoStatus, note: m.demoNote };
   }
   const data = memberData[id];
@@ -331,7 +347,7 @@ function renderChat() {
 
   list.replaceChildren();
   let items;
-  if (state.mode === 'demo') {
+  if (state.mode === 'demo' || state.mode === 'setup') {
     items = messages;
   } else {
     items = loaded.messages ? messages : null;
@@ -543,10 +559,11 @@ function applyConn(status, message = '') {
 }
 
 function recomputeConn() {
-  if (state.mode === 'demo') {
+  if (state.mode === 'demo' || state.mode === 'setup') {
     applyConn('demo');
     return;
   }
+  if (state.mode === 'locked') return;
   if (conn.permError) {
     applyConn('error', conn.permError);
     return;
@@ -566,138 +583,469 @@ function recomputeConn() {
   applyConn('reconnecting');
 }
 
-function handleDbError(err) {
-  const raw = err && (err.message || err.code) ? String(err.message || err.code) : '';
-  if (/permission|PERMISSION_DENIED/i.test(raw)) {
-    conn.permError = '권한이 없어요. Firebase 규칙에서 studio 경로의 읽기·쓰기를 허용한 뒤 다시 "저장하고 연결"을 눌러 주세요.';
-  } else {
-    conn.permError = 'Firebase 연결 오류가 났어요. 주소와 규칙을 확인한 뒤 다시 "저장하고 연결"을 눌러 주세요.';
+/* ---------- 인증 (Identity Toolkit REST) ---------- */
+
+class AuthError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.name = 'AuthError';
+    this.code = code || '';
   }
+}
+
+function loginErrorMessage(raw, status) {
+  const code = String(raw || '').toUpperCase();
+  if (code.includes('INVALID_LOGIN_CREDENTIALS') || code.includes('INVALID_PASSWORD') || code.includes('EMAIL_NOT_FOUND')) {
+    return '이메일 또는 비밀번호가 올바르지 않아요.';
+  }
+  if (code.includes('INVALID_EMAIL') || code.includes('MISSING_EMAIL')) return '이메일 형식을 확인해 주세요.';
+  if (code.includes('MISSING_PASSWORD')) return '비밀번호를 입력해 주세요.';
+  if (code.includes('USER_DISABLED')) return '이 계정은 사용이 중지된 상태예요. Firebase 콘솔에서 확인해 주세요.';
+  if (code.includes('TOO_MANY_ATTEMPTS')) return '시도가 너무 많아요. 잠시 후 다시 시도해 주세요.';
+  if (code.includes('OPERATION_NOT_ALLOWED')) {
+    return '이 Firebase 프로젝트에서 이메일/비밀번호 로그인이 꺼져 있어요. 콘솔 → Authentication → Sign-in method에서 Email/Password를 사용 설정해 주세요.';
+  }
+  if (code.includes('API_KEY_INVALID') || code.includes('API KEY NOT VALID') || code.includes('INVALID_API_KEY')) {
+    return 'Firebase Web API Key가 올바르지 않아요. 연동 설정에서 다시 확인해 주세요.';
+  }
+  if (code.includes('CONFIGURATION_NOT_FOUND') || code.includes('PERMISSION_DENIED')) {
+    return '이 프로젝트에서 Authentication을 쓸 수 없어요. Firebase 콘솔 → Authentication에서 시작하고 이메일/비밀번호를 켜 주세요.';
+  }
+  if (status === 429) return '시도가 너무 많아요. 잠시 후 다시 시도해 주세요.';
+  return '로그인하지 못했어요. 이메일과 비밀번호를 확인해 주세요.';
+}
+
+async function identityPost(url, body, contentType = 'application/json') {
+  let res;
+  try {
+    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+  } catch (_err) {
+    throw new AuthError('네트워크에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.', 'NETWORK');
+  }
+  let data = null;
+  try { data = await res.json(); } catch (_err) { data = null; }
+  if (!res.ok) {
+    const raw = data && data.error ? String(data.error.message || data.error.code || '') : '';
+    throw new AuthError(loginErrorMessage(raw, res.status), raw || `HTTP_${res.status}`);
+  }
+  if (!data) throw new AuthError('로그인 응답을 읽지 못했어요. 잠시 후 다시 시도해 주세요.', 'BAD_RESPONSE');
+  return data;
+}
+
+function loadAuth() {
+  const raw = storageGet(STORAGE_KEY_AUTH);
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.idToken === 'string' && typeof parsed.refreshToken === 'string' && parsed.idToken) {
+      auth = {
+        idToken: parsed.idToken,
+        refreshToken: parsed.refreshToken,
+        expiresAt: Number(parsed.expiresAt) || 0,
+        email: typeof parsed.email === 'string' ? parsed.email : '',
+      };
+    }
+  } catch (_err) { /* ignore */ }
+}
+
+function saveAuth() {
+  storageSet(STORAGE_KEY_AUTH, JSON.stringify({
+    idToken: auth.idToken,
+    refreshToken: auth.refreshToken,
+    expiresAt: auth.expiresAt,
+    email: auth.email,
+  }));
+}
+
+function clearAuth() {
+  auth = { idToken: '', refreshToken: '', expiresAt: 0, email: '' };
+  storageRemove(STORAGE_KEY_AUTH);
+}
+
+function hasSession() {
+  return !!(auth.idToken || auth.refreshToken);
+}
+
+function tokenFresh() {
+  return !!auth.idToken && Date.now() < auth.expiresAt - TOKEN_MARGIN_MS;
+}
+
+let refreshing = null;
+let lastRefreshFail = '';
+
+/** refreshToken으로 idToken을 갱신한다. 성공하면 true. */
+async function refreshAuth(force = false) {
+  if (!auth.refreshToken || !state.apiKey) return false;
+  if (!force && tokenFresh()) return true;
+  if (refreshing) return refreshing;
+
+  refreshing = (async () => {
+    lastRefreshFail = '';
+    let res;
+    try {
+      res = await fetch(`${SECURETOKEN_URL}?key=${encodeURIComponent(state.apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken }).toString(),
+      });
+    } catch (_err) {
+      lastRefreshFail = 'network';
+      return false;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (_err) { data = null; }
+    if (!res.ok || !data) {
+      lastRefreshFail = 'auth';
+      return false;
+    }
+    const idToken = data.id_token || data.access_token || '';
+    if (!idToken) {
+      lastRefreshFail = 'auth';
+      return false;
+    }
+    const expiresIn = Number(data.expires_in || data.expiresIn) || 3600;
+    auth = {
+      idToken,
+      refreshToken: data.refresh_token || data.refreshToken || auth.refreshToken,
+      expiresAt: Date.now() + expiresIn * 1000,
+      email: auth.email,
+    };
+    saveAuth();
+    rt.lastRefreshAt = Date.now();
+    updateAuthUi();
+    scheduleStreamRestart();
+    return true;
+  })();
+
+  try {
+    return await refreshing;
+  } finally {
+    refreshing = null;
+  }
+}
+
+async function signIn(email, password) {
+  if (!state.apiKey) {
+    throw new AuthError('Firebase Web API Key가 저장되어 있지 않아요. 연동 설정에서 먼저 입력해 주세요.', 'NO_KEY');
+  }
+  const data = await identityPost(
+    `${IDENTITY_SIGNIN_URL}?key=${encodeURIComponent(state.apiKey)}`,
+    JSON.stringify({ email, password, returnSecureToken: true }),
+  );
+  if (!data.idToken || !data.refreshToken) {
+    throw new AuthError('로그인 응답에 토큰이 없어요. 잠시 후 다시 시도해 주세요.', 'NO_TOKEN');
+  }
+  const expiresIn = Number(data.expiresIn) || 3600;
+  auth = {
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    expiresAt: Date.now() + expiresIn * 1000,
+    email: typeof data.email === 'string' && data.email ? data.email : email,
+  };
+  saveAuth();
+  rt.lastRefreshAt = 0;
+  return auth;
+}
+
+let sessionTimer = null;
+function startSessionTicker() {
+  if (sessionTimer) return;
+  sessionTimer = setInterval(async () => {
+    if (state.mode !== 'connected' || !hasSession()) return;
+    if (tokenFresh()) return;
+    const ok = await refreshAuth(true);
+    if (!ok && lastRefreshFail === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+    }
+  }, SESSION_TICK_MS);
+
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    if (state.mode !== 'connected' || !hasSession() || tokenFresh()) return;
+    const ok = await refreshAuth(true);
+    if (!ok && lastRefreshFail === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+    }
+  });
+}
+
+/* ---------- Realtime Database REST ---------- */
+
+class DbError extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.name = 'DbError';
+    this.kind = kind; // 'auth' | 'permission' | 'network' | 'other'
+  }
+}
+
+function dbBase() {
+  return state.fbUrl;
+}
+
+function dbUrl(path) {
+  const clean = String(path || '').replace(/^\/+/, '');
+  return `${dbBase()}${clean ? `${clean}.json` : '.json'}`;
+}
+
+function withAuth(url) {
+  const target = new URL(url);
+  if (auth.idToken) target.searchParams.set('auth', auth.idToken);
+  return target.toString();
+}
+
+async function dbFetch(path, options = {}, retried = false) {
+  if (!auth.idToken) throw new DbError('auth', '로그인이 필요해요.');
+
+  const method = options.method || 'GET';
+  const hasBody = options.body !== undefined;
+  let res;
+  try {
+    res = await fetch(withAuth(dbUrl(path)), {
+      method,
+      headers: hasBody ? { 'Content-Type': 'application/json' } : {},
+      body: hasBody ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+    });
+  } catch (_err) {
+    throw new DbError('network', 'Firebase에 연결하지 못했어요. 인터넷 연결이나 DB 주소를 확인해 주세요.');
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    if (!retried) {
+      const refreshed = await refreshAuth(true);
+      if (refreshed) return dbFetch(path, options, true);
+      throw new DbError('auth', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+    }
+    throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 로그인한 사용자에게 studio 경로 읽기·쓰기를 허용해 주세요.');
+  }
+
+  if (!res.ok) {
+    throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
+  }
+
+  if (method === 'GET') {
+    const text = await res.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (_err) { return null; }
+  }
+  const text = await res.text();
+  if (!text) return null;
+  try { return JSON.parse(text); } catch (_err) { return null; }
+}
+
+/* ---------- 실시간(SSE) 스트림 ---------- */
+
+function pathSegments(path) {
+  return String(path || '').split('/').filter((seg) => seg.length > 0);
+}
+
+function setAtPath(root, path, value) {
+  const segs = pathSegments(path);
+  if (segs.length === 0) {
+    if (value === undefined) return root;
+    return value && typeof value === 'object' ? value : null;
+  }
+  let tree = root && typeof root === 'object' ? root : {};
+  let node = tree;
+  for (let i = 0; i < segs.length - 1; i += 1) {
+    const key = segs[i];
+    if (!node[key] || typeof node[key] !== 'object') node[key] = {};
+    node = node[key];
+  }
+  const last = segs[segs.length - 1];
+  if (value === null || value === undefined) delete node[last];
+  else node[last] = value;
+  return tree;
+}
+
+function closeStreams() {
+  for (const entry of rt.streams) {
+    try { entry.close(); } catch (_err) { /* ignore */ }
+  }
+  rt.streams = [];
+}
+
+function markStreamOpen() {
+  conn.connected = true;
+  conn.everConnected = true;
+  conn.timedOut = false;
   if (conn.timer) {
     clearTimeout(conn.timer);
     conn.timer = null;
   }
-  if (raw) console.warn('[Kelly 스튜디오] Firebase error:', raw);
   recomputeConn();
 }
 
-/* ---------- Firebase 연결 ---------- */
+async function startStream(path, onValue, gen) {
+  const local = { tree: null };
+  let source = null;
+  let closed = false;
 
-async function disconnectFirebase() {
-  fb.gen += 1;
-  for (const unsub of fb.unsubs) {
-    try { unsub(); } catch (_err) { /* ignore */ }
-  }
-  fb.unsubs = [];
-  if (fb.app && fb.mods && fb.mods.app) {
-    try {
-      if (typeof fb.mods.app.deleteApp === 'function') await fb.mods.app.deleteApp(fb.app);
-      else if (typeof fb.mods.app.terminate === 'function') await fb.mods.app.terminate(fb.app);
-    } catch (_err) { /* ignore */ }
-  }
-  fb.app = null;
-  fb.db = null;
-  fb.mods = null;
+  const emit = () => {
+    if (closed || gen !== rt.gen) return;
+    onValue(local.tree);
+  };
+
+  const applyEvent = (kind, raw) => {
+    let payload = null;
+    try { payload = JSON.parse(raw); } catch (_err) { return; }
+    if (!payload || typeof payload !== 'object') return;
+    if (kind === 'put') {
+      local.tree = setAtPath(local.tree, payload.path || '/', payload.data === undefined ? null : payload.data);
+    } else if (kind === 'patch') {
+      const data = payload.data;
+      if (data && typeof data === 'object') {
+        for (const [key, value] of Object.entries(data)) {
+          local.tree = setAtPath(local.tree, `${payload.path || ''}/${key}`, value === undefined ? null : value);
+        }
+      }
+    } else if (kind === 'cancel') {
+      local.tree = setAtPath(local.tree, payload.path || '/', null);
+    }
+    emit();
+  };
+
+  // 첫 스냅샷을 받아 두면 인증 상태도 함께 확인된다(401 → 갱신 → 실패 시 잠금).
+  const seed = await dbFetch(path);
+  if (closed || gen !== rt.gen) return;
+  local.tree = seed && typeof seed === 'object' ? seed : null;
+  emit();
+
+  const open = () => {
+    if (closed || gen !== rt.gen) return;
+    let url;
+    try { url = withAuth(dbUrl(path)); } catch (_err) { return; }
+    try { source = new EventSource(url); } catch (_err) { return; }
+
+    source.addEventListener('put', (event) => applyEvent('put', event.data));
+    source.addEventListener('patch', (event) => applyEvent('patch', event.data));
+    source.addEventListener('cancel', (event) => applyEvent('cancel', event.data));
+    source.addEventListener('auth_revoked', () => { handleStreamAuthProblem(gen); });
+
+    source.onopen = () => markStreamOpen();
+    source.onerror = () => {
+      if (closed || gen !== rt.gen) return;
+      conn.connected = false;
+      if (source && source.readyState === 2) {
+        handleStreamAuthProblem(gen);
+      } else {
+        recomputeConn();
+      }
+    };
+  };
+  open();
+
+  rt.streams.push({
+    close: () => {
+      closed = true;
+      if (source) {
+        try { source.close(); } catch (_err) { /* ignore */ }
+        source = null;
+      }
+    },
+  });
 }
 
-async function connectFirebase(url) {
-  await disconnectFirebase();
-  const gen = ++fb.gen;
-  resetConn();
-  recomputeConn();
+let streamRestartTimer = null;
+function scheduleStreamRestart() {
+  if (streamRestartTimer || state.mode !== 'connected') return;
+  streamRestartTimer = setTimeout(() => {
+    streamRestartTimer = null;
+    if (state.mode === 'connected') connectRealtime();
+  }, 600);
+}
 
+let reconnectTimer = null;
+function scheduleReconnect(delay = 8000) {
+  if (reconnectTimer || state.mode !== 'connected') return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (state.mode === 'connected') connectRealtime();
+  }, delay);
+}
+
+let authProbeBusy = false;
+async function handleStreamAuthProblem(gen) {
+  if (gen !== rt.gen || authProbeBusy || state.mode !== 'connected') return;
+  authProbeBusy = true;
+  const before = rt.lastRefreshAt;
+  try {
+    await dbFetch(DB_ROOT);
+    if (gen !== rt.gen) return;
+    if (rt.lastRefreshAt !== before) {
+      // 토큰이 갱신됐다 → 새 토큰으로 스트림을 다시 연다.
+      connectRealtime();
+      return;
+    }
+    conn.permError = '실시간 연결이 거절됐어요. Firebase 규칙에서 로그인한 사용자에게 studio 경로 읽기·쓰기를 허용해 주세요.';
+    recomputeConn();
+  } catch (err) {
+    if (gen !== rt.gen) return;
+    if (err && err.kind === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+      return;
+    }
+    conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
+    recomputeConn();
+    if (err && err.kind === 'network') scheduleReconnect();
+  } finally {
+    authProbeBusy = false;
+  }
+}
+
+function armConnectTimeout(gen) {
   conn.timer = setTimeout(() => {
-    if (gen !== fb.gen) return;
+    if (gen !== rt.gen) return;
     if (!conn.everConnected) {
       conn.timedOut = true;
       recomputeConn();
     }
   }, CONNECT_TIMEOUT_MS);
+}
 
-  let appMod;
-  let dbMod;
+async function connectRealtime() {
+  const gen = ++rt.gen;
+  closeStreams();
+  resetConn();
+  recomputeConn();
+  armConnectTimeout(gen);
+
   try {
-    [appMod, dbMod] = await Promise.all([import(FIREBASE_APP_URL), import(FIREBASE_DB_URL)]);
+    await Promise.all([
+      startStream(`${DB_ROOT}/messages`, (val) => {
+        messages = snapshotToMessages(val);
+        loaded.messages = true;
+        renderChat();
+      }, gen),
+      startStream(`${DB_ROOT}/todos`, (val) => {
+        todos = snapshotToTodos(val);
+        loaded.todos = true;
+        renderTodo();
+      }, gen),
+      startStream(`${DB_ROOT}/members`, (val) => {
+        memberData = snapshotToMembers(val);
+        loaded.members = true;
+        renderMembers();
+      }, gen),
+    ]);
   } catch (err) {
-    if (gen !== fb.gen) return;
+    if (gen !== rt.gen) return;
     if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
-    conn.permError = 'Firebase 모듈을 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+    if (err && err.kind === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+      return;
+    }
+    conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
     recomputeConn();
-    return;
+    if (!err || err.kind === 'network') scheduleReconnect();
   }
-  if (gen !== fb.gen) return;
-
-  let app;
-  let db;
-  try {
-    app = appMod.initializeApp({ databaseURL: url }, `kelly-studio-${gen}`);
-    db = dbMod.getDatabase(app);
-  } catch (err) {
-    if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
-    conn.permError = 'Firebase 초기화에 실패했어요. DB 주소를 확인한 뒤 다시 시도해 주세요.';
-    recomputeConn();
-    return;
-  }
-  fb.app = app;
-  fb.db = db;
-  fb.mods = { app: appMod, db: dbMod };
-
-  const sub = (path, onSnap) => {
-    const r = dbMod.ref(db, path);
-    const unsub = dbMod.onValue(
-      r,
-      (snap) => { if (gen === fb.gen) onSnap(snap); },
-      (err) => { if (gen === fb.gen) handleDbError(err); },
-    );
-    fb.unsubs.push(unsub);
-  };
-
-  // 실제 연결 상태(.info/connected)
-  const connRef = dbMod.ref(db, '.info/connected');
-  const unConn = dbMod.onValue(
-    connRef,
-    (snap) => {
-      if (gen !== fb.gen) return;
-      const isConnected = snap.val() === true;
-      conn.connected = isConnected;
-      if (isConnected) {
-        conn.everConnected = true;
-        conn.timedOut = false;
-        if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
-      }
-      recomputeConn();
-    },
-    (err) => { if (gen === fb.gen) handleDbError(err); },
-  );
-  fb.unsubs.push(unConn);
-
-  sub(`${DB_ROOT}/messages`, (snap) => {
-    messages = snapshotToMessages(snap.val());
-    loaded.messages = true;
-    renderChat();
-  });
-
-  sub(`${DB_ROOT}/todos`, (snap) => {
-    todos = snapshotToTodos(snap.val());
-    loaded.todos = true;
-    renderTodo();
-  });
-
-  sub(`${DB_ROOT}/members`, (snap) => {
-    memberData = snapshotToMembers(snap.val());
-    loaded.members = true;
-    renderMembers();
-  });
 }
 
 /* ---------- 모드 전환 ---------- */
 
-function hasClaudeKey() {
-  return !!storageGet(STORAGE_KEY_CLAUDE);
-}
-
 function updateClaudeKeyUi() {
-  const saved = hasClaudeKey();
+  const saved = !!storageGet(STORAGE_KEY_CLAUDE);
   const badge = $('#claudeKeyBadge');
   if (badge) setBadge(badge, saved ? '저장됨' : '저장 안 됨', saved ? 'ok' : '');
   const input = $('#claudeKeyInput');
@@ -707,12 +1055,71 @@ function updateClaudeKeyUi() {
   const delBtn = $('#claudeKeyDeleteBtn');
   if (delBtn) delBtn.hidden = !saved;
   const msg = $('#claudeKeyMsg');
-  if (msg) {
+  if (msg && !msg.classList.contains('is-error')) {
     msg.textContent = saved
       ? '이 브라우저(localStorage)에만 저장되어 있어요. 입력칸에는 다시 표시하지 않아요.'
       : '아직 저장된 키가 없어요. 선택 사항이라 지금은 비워 둬도 괜찮아요.';
     msg.className = 'field-msg field-msg--muted';
   }
+}
+
+function updateApiKeyUi() {
+  const saved = !!state.apiKey;
+  const input = $('#fbKeyInput');
+  if (input) {
+    input.placeholder = saved ? '저장된 키가 있어요 · 바꾸려면 새 키 입력' : 'AIza... (로그인 잠금에 필요)';
+  }
+  const msg = $('#fbKeyMsg');
+  if (msg && !msg.classList.contains('is-error')) {
+    msg.textContent = saved
+      ? '이 브라우저(localStorage)에만 저장되어 있어요. 입력칸에는 다시 표시하지 않아요.'
+      : 'Firebase 콘솔 → 프로젝트 설정 → 일반 → 웹 API 키 값을 붙여넣어 주세요.';
+    msg.className = 'field-msg field-msg--muted';
+  }
+}
+
+function updateAuthUi() {
+  const signedIn = !!auth.idToken;
+
+  const emailEl = $('#authEmail');
+  if (emailEl) {
+    emailEl.textContent = signedIn && auth.email ? auth.email : '';
+    emailEl.hidden = !(signedIn && auth.email);
+    emailEl.title = signedIn && auth.email ? `로그인: ${auth.email}` : '';
+  }
+  for (const id of ['logoutBtn', 'authLogoutBtn']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.hidden = !signedIn;
+  }
+
+  const badge = $('#authBadge');
+  if (badge) {
+    if (signedIn) setBadge(badge, '로그인됨', 'ok');
+    else if (state.mode === 'locked') setBadge(badge, '잠김', 'warn');
+    else setBadge(badge, '로그아웃됨', '');
+  }
+
+  const row = $('#authStatusRow');
+  const text = $('#authStatus');
+  if (row && text) {
+    let message = '';
+    let tone = '';
+    if (signedIn) {
+      message = `${auth.email || '로그인한 계정'}으로 로그인되어 있어요. 채팅과 할일을 읽고 쓸 수 있어요.`;
+      tone = 'ok';
+    } else if (state.mode === 'locked') {
+      message = '잠겨 있어요. 로그인하면 채팅과 할일이 열려요.';
+      tone = 'wait';
+    } else if (state.fbUrl && state.apiKey) {
+      message = '로그인하면 스튜디오가 열려요.';
+    } else {
+      message = 'Firebase DB 주소와 Web API Key를 저장하면 이 페이지는 로그인해야 열려요.';
+    }
+    row.className = `conn-status${tone ? ` is-${tone}` : ''}`;
+    text.textContent = message;
+  }
+
+  updateApiKeyUi();
 }
 
 function updateModeUi() {
@@ -741,6 +1148,7 @@ function updateModeUi() {
   if (disconnectBtn) disconnectBtn.hidden = !connected;
 
   updateClaudeKeyUi();
+  updateAuthUi();
 }
 
 function renderAll() {
@@ -749,9 +1157,104 @@ function renderAll() {
   renderTodo();
 }
 
+function setLockedChrome(locked) {
+  const shell = $('#appShell');
+  if (shell) shell.hidden = locked;
+  const lock = $('#lockScreen');
+  if (lock) lock.hidden = !locked;
+}
+
+function showLockScreen(message = '') {
+  state.mode = 'locked';
+  rt.gen += 1;
+  closeStreams();
+  resetConn();
+
+  messages = [];
+  todos = [];
+  memberData = {};
+  loaded = { messages: false, todos: false, members: false };
+
+  setLockedChrome(true);
+
+  const msg = $('#loginMsg');
+  if (msg) {
+    msg.textContent = message;
+    msg.className = message ? 'field-msg is-error' : 'field-msg';
+  }
+  const password = $('#loginPassword');
+  if (password) {
+    password.value = '';
+    password.type = 'password';
+    const toggle = $('#loginPwToggle');
+    if (toggle) {
+      toggle.textContent = '보기';
+      toggle.setAttribute('aria-pressed', 'false');
+    }
+  }
+  const loginBtn = $('#loginBtn');
+  if (loginBtn) loginBtn.disabled = false;
+
+  const pill = $('#connPill');
+  if (pill) {
+    pill.className = 'pill pill--error';
+    const label = $('#connPillText');
+    if (label) label.textContent = '잠김';
+  }
+  const fbBadge = $('#fbBadge');
+  if (fbBadge) setBadge(fbBadge, '잠김', 'warn');
+  const fbStatus = $('#fbStatus');
+  if (fbStatus) fbStatus.textContent = '로그인하면 Firebase에 연결돼요.';
+  const fbRow = $('#fbStatusRow');
+  if (fbRow) fbRow.className = 'conn-status is-wait';
+
+  updateModeUi();
+  renderAll();
+
+  const email = $('#loginEmail');
+  if (email) {
+    const storedEmail = email.dataset.email || '';
+    if (storedEmail) email.value = storedEmail;
+    requestAnimationFrame(() => {
+      if (email.value) password && password.focus();
+      else email.focus();
+    });
+  }
+}
+
+function endSession(message) {
+  clearAuth();
+  showLockScreen(message);
+}
+
+function beginSession() {
+  const wasLocked = state.mode === 'locked';
+  state.mode = 'connected';
+  setLockedChrome(false);
+
+  if (wasLocked) {
+    messages = [];
+    todos = [];
+    memberData = {};
+    loaded = { messages: false, todos: false, members: false };
+  }
+
+  if (state.activeTab === 'settings') {
+    // 그대로 둔다.
+  }
+  updateModeUi();
+  renderAll();
+  connectRealtime();
+  startSessionTicker();
+}
+
 function enterDemoMode() {
   state.mode = 'demo';
+  rt.gen += 1;
+  closeStreams();
   resetConn();
+  setLockedChrome(false);
+
   const demo = buildDemoData();
   messages = demo.messages;
   todos = demo.todos;
@@ -762,17 +1265,29 @@ function enterDemoMode() {
   applyConn('demo');
 }
 
-function enterConnectedMode() {
-  state.mode = 'connected';
-  resetConn();
-  messages = [];
-  todos = [];
-  memberData = {};
-  loaded = { messages: false, todos: false, members: false };
-  updateModeUi();
-  renderAll();
-  connectFirebase(state.fbUrl);
+function enterSetupMode(missing) {
+  enterDemoMode();
+  state.mode = 'setup';
+  const target = missing === 'key' ? $('#fbKeyMsg') : $('#fbUrlMsg');
+  if (target) {
+    target.textContent = missing === 'key'
+      ? 'Firebase Web API Key를 함께 저장하면 로그인 잠금이 켜져요.'
+      : 'Firebase DB 주소를 함께 저장하면 로그인 잠금이 켜져요.';
+    target.className = 'field-msg is-error';
+  }
+  setActiveTab('settings');
+  toast('Firebase 설정이 일부만 저장되어 있어요. DB 주소와 Web API Key를 함께 저장해 주세요.');
 }
+
+function doLogout() {
+  if (!hasSession()) return;
+  if (!confirm('로그아웃하면 이 브라우저에서 채팅과 할일이 잠겨요. 계속할까요?')) return;
+  clearAuth();
+  showLockScreen('로그아웃했어요. 다시 보려면 로그인해 주세요.');
+  toast('로그아웃했어요. 스튜디오를 잠갔습니다.');
+}
+
+/* ---------- 입력 검증 ---------- */
 
 function normalizeDbUrl(input) {
   let value = String(input || '').trim();
@@ -792,6 +1307,16 @@ function normalizeDbUrl(input) {
     return { ok: false, error: 'Firebase Realtime Database 주소(*.firebaseio.com 또는 *.firebasedatabase.app)를 입력해 주세요.' };
   }
   return { ok: true, url: `${url.origin}/` };
+}
+
+function normalizeApiKey(input) {
+  const value = String(input || '').trim();
+  if (!value) return { ok: false, error: 'Firebase Web API Key를 입력해 주세요.' };
+  if (/\s/.test(value)) return { ok: false, error: 'Web API Key에는 공백이 들어가면 안 돼요.' };
+  if (value.length < 20 || value.length > 200 || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    return { ok: false, error: 'Web API Key 형식이 올바르지 않아요. Firebase 콘솔 → 프로젝트 설정 → 일반 → 웹 API 키 값을 확인해 주세요.' };
+  }
+  return { ok: true, value };
 }
 
 /* ---------- 탭 ---------- */
@@ -832,6 +1357,23 @@ function initialTabFromHash() {
 
 /* ---------- 이벤트 ---------- */
 
+function handleWriteError(err, fallbackMessage) {
+  if (err && err.kind === 'auth') {
+    endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+    return false;
+  }
+  if (err && err.kind === 'permission') {
+    toast('권한이 없어 저장하지 못했어요. Firebase 규칙을 확인해 주세요.');
+    return false;
+  }
+  if (err && err.kind === 'network') {
+    toast('연결이 끊겼어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
+    return false;
+  }
+  toast(fallbackMessage);
+  return false;
+}
+
 function bindEvents() {
   // 탭 클릭
   for (const btn of $$('.tab')) {
@@ -865,6 +1407,85 @@ function bindEvents() {
 
   window.addEventListener('hashchange', () => setActiveTab(initialTabFromHash(), { updateHash: false }));
 
+  // 로그인 폼
+  const loginForm = $('#loginForm');
+  if (loginForm) {
+    loginForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const emailInput = $('#loginEmail');
+      const passwordInput = $('#loginPassword');
+      const msg = $('#loginMsg');
+      const btn = $('#loginBtn');
+      const email = emailInput.value.trim();
+      const password = passwordInput.value;
+
+      const fail = (text) => {
+        if (msg) {
+          msg.textContent = text;
+          msg.className = 'field-msg is-error';
+        }
+      };
+
+      if (!email) { fail('이메일을 입력해 주세요.'); emailInput.focus(); return; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { fail('이메일 형식을 확인해 주세요.'); emailInput.focus(); return; }
+      if (!password) { fail('비밀번호를 입력해 주세요.'); passwordInput.focus(); return; }
+
+      if (msg) { msg.textContent = ''; msg.className = 'field-msg'; }
+      if (btn) { btn.disabled = true; btn.textContent = '로그인 중…'; }
+
+      try {
+        await signIn(email, password);
+        emailInput.dataset.email = email;
+        passwordInput.value = '';
+        beginSession();
+        toast('로그인했어요. 스튜디오를 열었습니다.');
+      } catch (err) {
+        fail(err instanceof AuthError ? err.message : '로그인하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        passwordInput.value = '';
+        passwordInput.focus();
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
+      }
+    });
+  }
+
+  const loginPwToggle = $('#loginPwToggle');
+  if (loginPwToggle) {
+    loginPwToggle.addEventListener('click', () => {
+      const input = $('#loginPassword');
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      loginPwToggle.textContent = show ? '숨기기' : '보기';
+      loginPwToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+  }
+
+  for (const id of ['logoutBtn', 'authLogoutBtn']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', doLogout);
+  }
+
+  // 잠금 화면에서 설정을 지우고 데모로 돌아가기
+  const lockResetBtn = $('#lockResetBtn');
+  if (lockResetBtn) {
+    lockResetBtn.addEventListener('click', () => {
+      if (!confirm('이 브라우저에 저장된 Firebase 설정(주소·키)과 로그인 정보를 지우고 데모 모드로 돌아갈까요?')) return;
+      storageRemove(STORAGE_KEY_DB);
+      storageRemove(STORAGE_KEY_API);
+      clearAuth();
+      state.fbUrl = '';
+      state.apiKey = '';
+      const urlInput = $('#fbUrlInput');
+      if (urlInput) urlInput.value = '';
+      const keyInput = $('#fbKeyInput');
+      if (keyInput) keyInput.value = '';
+      enterDemoMode();
+      setActiveTab('chat');
+      toast('저장된 설정을 지웠어요. 데모 모드로 돌아갑니다.');
+    });
+  }
+
   // 채팅 전송
   const chatForm = $('#chatForm');
   if (chatForm) {
@@ -880,16 +1501,14 @@ function bindEvents() {
       }
       const sender = Object.prototype.hasOwnProperty.call(PEOPLE, senderEl.value) ? senderEl.value : 'kelly';
       try {
-        await fb.mods.db.push(fb.mods.db.ref(fb.db, `${DB_ROOT}/messages`), {
-          sender,
-          text: text.slice(0, 500),
-          ts: Date.now(),
+        await dbFetch(`${DB_ROOT}/messages`, {
+          method: 'POST',
+          body: { sender, text: text.slice(0, 500), ts: Date.now() },
         });
         input.value = '';
         input.focus();
       } catch (err) {
-        console.warn('[Kelly 스튜디오] chat send failed');
-        toast('메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+        handleWriteError(err, '메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       }
     });
   }
@@ -910,17 +1529,14 @@ function bindEvents() {
       const assigneeEl = $('#todoAssignee');
       const assignee = Object.prototype.hasOwnProperty.call(PEOPLE, assigneeEl.value) ? assigneeEl.value : 'kelly';
       try {
-        await fb.mods.db.push(fb.mods.db.ref(fb.db, `${DB_ROOT}/todos`), {
-          title: title.slice(0, 80),
-          assignee,
-          status: 'todo',
-          createdAt: Date.now(),
+        await dbFetch(`${DB_ROOT}/todos`, {
+          method: 'POST',
+          body: { title: title.slice(0, 80), assignee, status: 'todo', createdAt: Date.now() },
         });
         titleEl.value = '';
         titleEl.focus();
       } catch (err) {
-        console.warn('[Kelly 스튜디오] todo add failed');
-        toast('할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+        handleWriteError(err, '할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       }
     });
   }
@@ -934,48 +1550,77 @@ function bindEvents() {
       const action = btn.dataset.action;
       const id = btn.dataset.id;
       if (!id) return;
-      const dbMod = fb.mods.db;
       try {
         if (action === 'delete') {
           if (!confirm('이 할일을 삭제할까요?')) return;
-          await dbMod.remove(dbMod.ref(fb.db, `${DB_ROOT}/todos/${id}`));
+          await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'DELETE' });
         } else if (COLUMNS.some((c) => c.id === action)) {
-          await dbMod.update(dbMod.ref(fb.db, `${DB_ROOT}/todos/${id}`), { status: action });
+          await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: action } });
         }
       } catch (err) {
-        console.warn('[Kelly 스튜디오] todo update failed');
-        toast('할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+        handleWriteError(err, '할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       }
     });
   }
 
-  // Firebase 저장 / 해제
+  // Firebase 설정 저장 (DB 주소 + Web API Key)
   const fbForm = $('#fbForm');
   if (fbForm) {
-    fbForm.addEventListener('submit', (event) => {
+    fbForm.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const input = $('#fbUrlInput');
-      const msg = $('#fbUrlMsg');
-      const result = normalizeDbUrl(input.value);
-      if (!result.ok) {
-        if (msg) {
-          msg.textContent = result.error;
-          msg.className = 'field-msg is-error';
-        }
-        input.focus();
+      const urlInput = $('#fbUrlInput');
+      const keyInput = $('#fbKeyInput');
+      const urlMsg = $('#fbUrlMsg');
+      const keyMsg = $('#fbKeyMsg');
+
+      const urlResult = normalizeDbUrl(urlInput.value);
+      if (!urlResult.ok) {
+        if (urlMsg) { urlMsg.textContent = urlResult.error; urlMsg.className = 'field-msg is-error'; }
+        urlInput.focus();
         return;
       }
-      if (msg) {
-        msg.textContent = '';
-        msg.className = 'field-msg';
+      if (urlMsg) { urlMsg.textContent = ''; urlMsg.className = 'field-msg'; }
+
+      const rawKey = keyInput.value.trim();
+      const keyResult = rawKey ? normalizeApiKey(rawKey) : { ok: true, value: state.apiKey };
+      if (!keyResult.ok) {
+        if (keyMsg) { keyMsg.textContent = keyResult.error; keyMsg.className = 'field-msg is-error'; }
+        keyInput.focus();
+        return;
       }
-      if (!storageSet(STORAGE_KEY_DB, result.url)) {
+      if (!keyResult.value) {
+        if (keyMsg) {
+          keyMsg.textContent = 'Web API Key를 입력해 주세요. 로그인 잠금에 꼭 필요해요.';
+          keyMsg.className = 'field-msg is-error';
+        }
+        keyInput.focus();
+        return;
+      }
+      if (keyMsg) { keyMsg.textContent = ''; keyMsg.className = 'field-msg field-msg--muted'; }
+
+      const changed = urlResult.url !== state.fbUrl || keyResult.value !== state.apiKey;
+
+      if (!storageSet(STORAGE_KEY_DB, urlResult.url) || !storageSet(STORAGE_KEY_API, keyResult.value)) {
         toast('브라우저 저장소를 쓸 수 없어 이번 방문에만 연결할게요.');
       }
-      state.fbUrl = result.url;
-      input.value = result.url;
-      enterConnectedMode();
-      toast('Firebase 주소를 저장하고 연결을 시작했어요.');
+      state.fbUrl = urlResult.url;
+      state.apiKey = keyResult.value;
+      urlInput.value = state.fbUrl;
+      keyInput.value = '';
+      updateApiKeyUi();
+
+      if (changed) {
+        clearAuth();
+        showLockScreen('설정을 저장했어요. 로그인하면 채팅과 할일이 열립니다.');
+        toast('Firebase 설정을 저장했어요. 로그인해 주세요.');
+        return;
+      }
+      if (state.mode === 'connected') {
+        connectRealtime();
+        toast('설정을 다시 저장하고 연결을 새로 맺었어요.');
+      } else {
+        showLockScreen('');
+      }
     });
   }
 
@@ -990,15 +1635,42 @@ function bindEvents() {
     });
   }
 
+  const fbKeyInput = $('#fbKeyInput');
+  if (fbKeyInput) {
+    fbKeyInput.addEventListener('input', () => {
+      const msg = $('#fbKeyMsg');
+      if (msg && msg.classList.contains('is-error')) {
+        msg.textContent = '';
+        msg.className = 'field-msg field-msg--muted';
+      }
+    });
+  }
+
+  const fbKeyToggle = $('#fbKeyToggle');
+  if (fbKeyToggle) {
+    fbKeyToggle.addEventListener('click', () => {
+      const input = $('#fbKeyInput');
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      fbKeyToggle.textContent = show ? '숨기기' : '보기';
+      fbKeyToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+  }
+
   const fbDisconnectBtn = $('#fbDisconnectBtn');
   if (fbDisconnectBtn) {
-    fbDisconnectBtn.addEventListener('click', async () => {
-      if (!confirm('저장된 Firebase 주소를 지우고 데모 모드로 돌아갈까요?')) return;
+    fbDisconnectBtn.addEventListener('click', () => {
+      if (!confirm('저장된 Firebase 설정(주소·키)과 로그인 정보를 지우고 데모 모드로 돌아갈까요?')) return;
       storageRemove(STORAGE_KEY_DB);
+      storageRemove(STORAGE_KEY_API);
+      clearAuth();
       state.fbUrl = '';
-      await disconnectFirebase();
-      const input = $('#fbUrlInput');
-      if (input) input.value = '';
+      state.apiKey = '';
+      const urlInput = $('#fbUrlInput');
+      if (urlInput) urlInput.value = '';
+      const keyInput = $('#fbKeyInput');
+      if (keyInput) keyInput.value = '';
       enterDemoMode();
       toast('연결을 해제했어요. 데모 모드로 돌아갑니다.');
     });
@@ -1087,14 +1759,17 @@ function bindEvents() {
 }
 
 function canWrite() {
-  if (state.mode !== 'connected' || !fb.db || !fb.mods) {
+  if (state.mode === 'locked') {
+    toast('로그인해야 채팅과 할일을 쓸 수 있어요.');
+    return false;
+  }
+  if (state.mode !== 'connected') {
     toast('먼저 연동 설정에서 Firebase를 연결해 주세요.');
     setActiveTab('settings');
     return false;
   }
-  if (state.conn === 'error') {
-    toast('Firebase 연결에 문제가 있어요. 연동 설정을 확인해 주세요.');
-    setActiveTab('settings');
+  if (state.conn === 'error' && conn.permError) {
+    toast(conn.permError);
     return false;
   }
   return true;
@@ -1120,67 +1795,112 @@ async function copyText(text) {
 
 /* ---------- 시작 ---------- */
 
-// `?db=...` 쿼리로 Firebase DB 주소를 전달받으면 localStorage에 저장하고 주소창을 정리한다.
-// (공개 저장소 코드에는 DB 주소를 하드코딩하지 않는다.)
-function takeDbFromQuery() {
+// `?db=...&key=...` 쿼리로 Firebase 설정을 전달받으면 localStorage에 저장하고
+// 주소창에서 쿼리를 지운다. (공개 저장소 코드에는 DB 주소·API 키를 쓰지 않는다.)
+function takeConfigFromQuery() {
+  const out = { db: '', key: '', dbError: '', keyError: '' };
   let params;
   try {
     params = new URLSearchParams(location.search);
   } catch (_err) {
-    return { found: false, url: '' };
+    return out;
   }
-  if (!params.has('db')) return { found: false, url: '' };
+  if (!params.has('db') && !params.has('key')) return out;
 
-  const raw = params.get('db') || '';
+  const rawDb = params.get('db') || '';
+  const rawKey = params.get('key') || '';
   params.delete('db');
+  params.delete('key');
   const query = params.toString();
   const clean = `${location.pathname}${query ? `?${query}` : ''}${location.hash || ''}`;
   try { history.replaceState(null, '', clean); } catch (_err) { /* ignore */ }
 
-  const checked = normalizeDbUrl(raw);
-  return { found: true, url: checked.ok ? checked.url : '', error: checked.ok ? '' : checked.error };
+  if (rawDb) {
+    const checked = normalizeDbUrl(rawDb);
+    if (checked.ok) out.db = checked.url;
+    else out.dbError = checked.error;
+  }
+  if (rawKey) {
+    const checked = normalizeApiKey(rawKey);
+    if (checked.ok) out.key = checked.value;
+    else out.keyError = checked.error;
+  }
+  return out;
 }
 
-function init() {
+async function tryRestoreSession() {
+  loadAuth();
+  updateAuthUi();
+  if (!hasSession()) {
+    showLockScreen('');
+    return;
+  }
+  if (!tokenFresh()) {
+    const ok = await refreshAuth(true);
+    if (!ok && lastRefreshFail !== 'network') {
+      clearAuth();
+      showLockScreen('로그인이 만료됐어요. 다시 로그인해 주세요.');
+      return;
+    }
+  }
+  beginSession();
+}
+
+async function init() {
   const todayLabel = $('#todayLabel');
   if (todayLabel) todayLabel.textContent = dayFmt.format(new Date());
 
   bindEvents();
 
-  const queryDb = takeDbFromQuery();
-  let storedUrl = storageGet(STORAGE_KEY_DB);
-  let usedQueryDb = false;
-  if (queryDb.found && queryDb.url) {
-    storedUrl = queryDb.url;
-    usedQueryDb = true;
-    storageSet(STORAGE_KEY_DB, queryDb.url);
-  }
-  const savedInput = $('#fbUrlInput');
+  const fromQuery = takeConfigFromQuery();
+  let storedUrl = storageGet(STORAGE_KEY_DB) || '';
+  let storedKey = storageGet(STORAGE_KEY_API) || '';
 
-  if (storedUrl) {
-    const checked = normalizeDbUrl(storedUrl);
-    if (checked.ok) {
-      state.fbUrl = checked.url;
-      if (savedInput) savedInput.value = checked.url;
-      state.mode = 'connected';
-      resetConn();
-      setActiveTab(initialTabFromHash(), { updateHash: false });
-      updateModeUi();
-      renderAll();
-      applyConn('connecting');
-      connectFirebase(state.fbUrl);
-      if (usedQueryDb) toast('전달받은 Firebase 주소를 저장하고 연결을 시작했어요.');
-    } else {
-      storageRemove(STORAGE_KEY_DB);
-      setActiveTab(initialTabFromHash(), { updateHash: false });
-      enterDemoMode();
-    }
+  if (fromQuery.db) {
+    storedUrl = fromQuery.db;
+    storageSet(STORAGE_KEY_DB, fromQuery.db);
+  }
+  if (fromQuery.key) {
+    storedKey = fromQuery.key;
+    storageSet(STORAGE_KEY_API, fromQuery.key);
+  }
+
+  const checkedUrl = storedUrl ? normalizeDbUrl(storedUrl) : { ok: false, error: '' };
+  const checkedKey = storedKey ? normalizeApiKey(storedKey) : { ok: false, error: '' };
+
+  if (checkedUrl.ok) state.fbUrl = checkedUrl.url;
+  else if (storedUrl) storageRemove(STORAGE_KEY_DB);
+
+  if (checkedKey.ok) state.apiKey = checkedKey.value;
+  else if (storedKey) storageRemove(STORAGE_KEY_API);
+
+  const urlInput = $('#fbUrlInput');
+  if (urlInput) urlInput.value = state.fbUrl;
+  updateApiKeyUi();
+
+  setActiveTab(initialTabFromHash(), { updateHash: false });
+
+  if (fromQuery.dbError && $('#fbUrlMsg')) {
+    const msg = $('#fbUrlMsg');
+    msg.textContent = fromQuery.dbError;
+    msg.className = 'field-msg is-error';
+  }
+  if (fromQuery.keyError && $('#fbKeyMsg')) {
+    const msg = $('#fbKeyMsg');
+    msg.textContent = fromQuery.keyError;
+    msg.className = 'field-msg is-error';
+  }
+
+  if (state.fbUrl && state.apiKey) {
+    await tryRestoreSession();
+  } else if (state.fbUrl || state.apiKey) {
+    enterSetupMode(state.apiKey ? 'db' : 'key');
   } else {
-    setActiveTab(initialTabFromHash(), { updateHash: false });
     enterDemoMode();
   }
 
   updateClaudeKeyUi();
+  updateAuthUi();
   registerServiceWorker();
 }
 
