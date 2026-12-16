@@ -552,13 +552,25 @@ function categoryCounts() {
 }
 
 function renderSummary() {
+  const doing = todos.filter((t) => t.status === 'doing').length;
+  const done = todos.filter((t) => t.status === 'done').length;
+  const chats = messages.length;
   const set = (selector, value) => {
     const node = $(selector);
     if (node) node.textContent = String(value);
   };
-  set('#statDoing', todos.filter((t) => t.status === 'doing').length);
-  set('#statDone', todos.filter((t) => t.status === 'done').length);
-  set('#statChat', messages.length);
+  set('#statDoing', doing);
+  set('#statDone', done);
+  set('#statChat', chats);
+
+  // 화면 낭독기에서도 건수와 동작을 함께 알린다.
+  const label = (kind, text) => {
+    const btn = $(`[data-stat-jump="${kind}"]`);
+    if (btn) btn.setAttribute('aria-label', text);
+  };
+  label('doing', `남은 일 ${doing}건 내역 보기`);
+  label('done', `오늘 한 일 ${done}건 내역 보기`);
+  label('chat', `대화 ${chats}건, 사내 채팅방 열기`);
 }
 
 function renderTodoFilters() {
@@ -698,6 +710,7 @@ function renderTodo() {
   board.replaceChildren();
   renderTodoFilters();
   renderSummary();
+  renderStatPanel(); // 현황 내역을 펼쳐 둔 상태면 목록도 같이 최신으로
 
   const interactive = state.mode === 'connected';
 
@@ -1264,6 +1277,7 @@ function showLockScreen(message = '') {
   todos = [];
   memberData = {};
   loaded = { messages: false, todos: false, members: false };
+  statPanelKind = null;
 
   setLockedChrome(true);
 
@@ -1410,6 +1424,165 @@ function initialTabFromHash() {
   return TAB_NAMES.includes(raw) ? raw : 'chat';
 }
 
+/**
+ * 상단 `오늘의 현황` 칩:
+ * - 진행 중 / 완료 → 바로 아래에 남은 일·오늘 한 일 내역을 펼친다(다시 누르면 접힌다).
+ * - 내역 항목 → 할일 보드 탭에서 그 카드가 펼쳐진 채로 보이게 한다.
+ * - 대화 → 사내 채팅방 탭.
+ */
+let statPanelKind = null; // null | 'doing' | 'done'
+
+function firstLineOf(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) || '';
+}
+
+function statPanelTodos(kind) {
+  return todos
+    .filter((todo) => todo.status === kind)
+    .slice()
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function renderStatPanel() {
+  const panel = $('#statPanel');
+  if (!panel) return;
+
+  const open = statPanelKind === 'doing' || statPanelKind === 'done';
+  panel.hidden = !open;
+
+  for (const btn of $$('[data-stat-jump]')) {
+    const kind = btn.dataset.statJump;
+    if (kind === 'chat') continue;
+    const expanded = open && kind === statPanelKind;
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    btn.classList.toggle('is-open', expanded);
+  }
+
+  if (!open) return;
+
+  const kind = statPanelKind;
+  const items = statPanelTodos(kind);
+  const isDone = kind === 'done';
+
+  const title = $('#statPanelTitle');
+  if (title) title.textContent = isDone ? '오늘 한 일' : '남은 일';
+  const count = $('#statPanelCount');
+  if (count) count.textContent = `${items.length}건`;
+
+  const list = $('#statPanelList');
+  const empty = $('#statPanelEmpty');
+  const frag = document.createDocumentFragment();
+
+  for (const todo of items) {
+    const category = CATEGORIES[todo.category] || CATEGORIES.life;
+    const person = senderInfo(todo.assignee);
+
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'stat-item';
+    btn.dataset.todoJump = todo.id;
+    btn.setAttribute('aria-label', `${todo.title} - 할일 보드에서 상세히 보기`);
+
+    const top = document.createElement('span');
+    top.className = 'stat-item__top';
+
+    const badge = document.createElement('span');
+    badge.className = `todo__badge todo__badge--${category.id}`;
+    badge.textContent = `${category.emoji} ${category.name}`;
+
+    const who = document.createElement('span');
+    who.className = 'stat-item__who';
+    const dot = document.createElement('span');
+    dot.className = 'stat-item__dot';
+    dot.style.background = person.dot;
+    who.append(dot, document.createTextNode(person.name));
+    top.append(badge, who);
+
+    const name = document.createElement('span');
+    name.className = 'stat-item__title';
+    name.textContent = todo.title;
+
+    const summary = document.createElement('span');
+    summary.className = 'stat-item__summary';
+    const line = firstLineOf(todo.detail);
+    if (line) {
+      summary.textContent = line;
+    } else {
+      summary.textContent = isDone ? '메모 없이 완료 처리된 항목이에요' : '세부 메모는 아직 없어요';
+      summary.classList.add('is-muted');
+    }
+
+    const chev = document.createElement('span');
+    chev.className = 'stat-item__chev';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.textContent = '›';
+
+    btn.append(top, name, summary, chev);
+    li.appendChild(btn);
+    frag.appendChild(li);
+  }
+
+  if (list) list.replaceChildren(frag);
+  if (empty) {
+    empty.hidden = items.length > 0;
+    empty.textContent = isDone ? '오늘 마친 일이 아직 없어요.' : '지금 진행 중인 일이 없어요.';
+  }
+}
+
+function setStatPanel(kind) {
+  const next = kind === 'doing' || kind === 'done' ? kind : null;
+  const changed = next !== statPanelKind;
+  statPanelKind = next;
+  renderStatPanel();
+  if (changed && next) {
+    const panel = $('#statPanel');
+    if (panel) requestAnimationFrame(() => panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  }
+}
+
+function jumpToStat(rawKind) {
+  const kind = rawKind === 'doing' || rawKind === 'done' ? rawKind : 'chat';
+
+  if (kind === 'chat') {
+    setStatPanel(null);
+    setActiveTab('chat');
+    toast('사내 채팅방으로 왔어요.');
+    return;
+  }
+
+  setStatPanel(statPanelKind === kind ? null : kind);
+}
+
+/** 내역 패널의 항목 → 할일 보드 탭에서 해당 카드를 펼친 상태로 보여 준다. */
+function openTodoFromPanel(id) {
+  const todo = todos.find((t) => t.id === id);
+  if (!todo) return;
+
+  // 지금 고른 카테고리 필터에 가려지면 보이지 않으니 전체로 풀어 준다.
+  if (state.todoFilter !== FILTER_ALL && todo.category !== state.todoFilter) state.todoFilter = FILTER_ALL;
+
+  expandedTodoIds.add(todo.id);
+  setStatPanel(null);
+  setActiveTab('todo');
+  renderTodo();
+
+  const card = $$('.todo').find((el) => el.dataset.todoId === todo.id) || null;
+  const target = card || document.querySelector(`.column[data-status="${todo.status}"]`);
+  if (!target) return;
+
+  requestAnimationFrame(() => {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.classList.add('is-flash');
+    window.setTimeout(() => target.classList.remove('is-flash'), 1600);
+  });
+
+  if (!card) toast('이 항목은 세부 내역이 없어서 보드에서 위치만 보여 드렸어요.');
+}
+
 /* ---------- 이벤트 ---------- */
 
 function handleWriteError(err, fallbackMessage) {
@@ -1439,6 +1612,41 @@ function bindEvents() {
       applySkin(btn.dataset.skinChip, { announce: true });
     });
   }
+
+  // 오늘의 현황 칩(진행 중 · 완료 · 대화) → 내역 펼치기 / 채팅방 이동
+  const summaryChips = $('.summary__chips');
+  if (summaryChips) {
+    summaryChips.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-stat-jump]');
+      if (!btn) return;
+      jumpToStat(btn.dataset.statJump);
+    });
+  }
+
+  // 현황 내역 패널: 항목 누르면 보드 상세로, ✕는 접기
+  const statPanel = $('#statPanel');
+  if (statPanel) {
+    statPanel.addEventListener('click', (event) => {
+      if (event.target.closest('#statPanelClose')) {
+        const opened = statPanelKind;
+        setStatPanel(null);
+        const chip = opened ? $(`[data-stat-jump="${opened}"]`) : null;
+        if (chip) chip.focus();
+        return;
+      }
+      const item = event.target.closest('[data-todo-jump]');
+      if (!item) return;
+      openTodoFromPanel(item.dataset.todoJump);
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !statPanelKind) return;
+    const opened = statPanelKind;
+    setStatPanel(null);
+    const chip = $(`[data-stat-jump="${opened}"]`);
+    if (chip) chip.focus();
+  });
 
   // 할일 카테고리 필터
   const todoFilters = $('#todoFilters');

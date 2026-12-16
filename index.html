@@ -28,7 +28,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <header class="topbar">
@@ -88,10 +88,23 @@
     <section class="summary" aria-label="오늘의 현황">
       <span class="summary__label">오늘의 현황</span>
       <div class="summary__chips">
-        <span class="stat stat--doing"><span id="statDoing" class="stat__num">0</span><span class="stat__label">진행 중</span></span>
-        <span class="stat stat--done"><span id="statDone" class="stat__num">0</span><span class="stat__label">완료</span></span>
-        <span class="stat stat--chat"><span id="statChat" class="stat__num">0</span><span class="stat__label">대화</span></span>
+        <button type="button" class="stat stat--doing" data-stat-jump="doing" aria-label="남은 일 내역 펼치기" aria-expanded="false" aria-controls="statPanel"><span id="statDoing" class="stat__num">0</span><span class="stat__label">진행 중</span></button>
+        <button type="button" class="stat stat--done" data-stat-jump="done" aria-label="오늘 한 일 내역 펼치기" aria-expanded="false" aria-controls="statPanel"><span id="statDone" class="stat__num">0</span><span class="stat__label">완료</span></button>
+        <button type="button" class="stat stat--chat" data-stat-jump="chat" aria-label="사내 채팅방으로 이동"><span id="statChat" class="stat__num">0</span><span class="stat__label">대화</span></button>
       </div>
+    </section>
+
+    <!-- 오늘의 현황 내역: 칩을 누르면 바로 아래에 실제 목록이 펼쳐진다 -->
+    <section id="statPanel" class="stat-panel" aria-labelledby="statPanelTitle" hidden>
+      <div class="stat-panel__head">
+        <h2 id="statPanelTitle" class="stat-panel__title">남은 일</h2>
+        <span id="statPanelCount" class="stat-panel__count">0</span>
+        <button type="button" id="statPanelClose" class="stat-panel__close" aria-label="내역 접기">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <ul id="statPanelList" class="stat-panel__list"></ul>
+      <p id="statPanelEmpty" class="stat-panel__empty" hidden></p>
     </section>
 
     <section class="team" aria-labelledby="teamTitle">
@@ -364,6 +377,6 @@
     </article>
   </template>
 
-  <script type="module" src="app.js?v=8"></script>
+  <script type="module" src="app.js?v=9"></script>
 </body>
 </html>
