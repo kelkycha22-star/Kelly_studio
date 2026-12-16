@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kelly 스튜디오</title>
+  <meta name="description" content="Kelly의 1인 AI 오피스 — 피클, 클로드, 루시아와 함께하는 실시간 협업 공간">
+  <meta name="theme-color" content="#8a78d6">
+  <meta name="color-scheme" content="light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Kelly 스튜디오">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <div class="brand">
+        <img class="brand__logo" src="icons/icon.svg" width="40" height="40" alt="">
+        <div class="brand__text">
+          <h1>Kelly 스튜디오</h1>
+          <p>1인 AI 오피스</p>
+        </div>
+      </div>
+      <div class="topbar__right">
+        <span id="todayLabel" class="today"></span>
+        <div id="connPill" class="pill pill--demo" title="연결 상태">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="connPillText">데모 모드</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="team" aria-labelledby="teamTitle">
+      <div class="section-head">
+        <h2 id="teamTitle">우리 팀</h2>
+        <span class="section-hint">함께 일하는 세 AI</span>
+      </div>
+      <div id="memberGrid" class="team__grid"></div>
+    </section>
+
+    <div id="demoBanner" class="banner banner--demo" role="status">
+      <p><strong>데모 모드</strong>로 둘러보는 중이에요. 실제 대화와 할일은 Firebase를 연결하면 실시간으로 시작돼요.</p>
+      <button type="button" class="btn btn--soft btn--sm" data-goto="settings">연동 설정 열기</button>
+    </div>
+
+    <div id="errorBanner" class="banner banner--warn" role="alert" hidden>
+      <p id="errorBannerText">Firebase 연결에 문제가 있어요.</p>
+      <button type="button" class="btn btn--soft btn--sm" data-goto="settings">연동 설정 확인</button>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="스튜디오 메뉴">
+      <button type="button" class="tab is-active" role="tab" id="tab-chat" aria-selected="true" aria-controls="panel-chat" data-tab="chat">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/><path d="M8 11h8M8 15h5"/></svg>
+        <span>사내 채팅방</span>
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-todo" aria-selected="false" aria-controls="panel-todo" data-tab="todo" tabindex="-1">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/></svg>
+        <span>할일 보드</span>
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" data-tab="settings" tabindex="-1">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
+        <span>연동 설정</span>
+      </button>
+    </nav>
+
+    <!-- 사내 채팅방 -->
+    <section id="panel-chat" class="panel" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="card chat-card">
+        <div id="chatScroll" class="chat-scroll" tabindex="0" aria-label="대화 내용">
+          <div id="chatList" class="chat-list"></div>
+        </div>
+        <form id="chatForm" class="chat-composer" autocomplete="off">
+          <label class="sr-only" for="chatSender">보내는 사람</label>
+          <select id="chatSender" class="select select--sender">
+            <option value="kelly">나 · Kelly</option>
+            <option value="bibi">bibi · 피클</option>
+            <option value="claude">클로드 · Claude</option>
+            <option value="lucia">루시아 · 뮤즈</option>
+          </select>
+          <label class="sr-only" for="chatInput">메시지</label>
+          <input id="chatInput" class="input" type="text" maxlength="500" enterkeyhint="send" placeholder="메시지를 입력하세요">
+          <button id="chatSend" class="btn btn--primary" type="submit">보내기</button>
+        </form>
+        <p id="chatHint" class="hint" hidden>데모 모드예요. <button type="button" class="link-btn" data-goto="settings">연동 설정</button>에서 Firebase DB 주소를 저장하면 바로 대화할 수 있어요.</p>
+      </div>
+    </section>
+
+    <!-- 할일 보드 -->
+    <section id="panel-todo" class="panel" role="tabpanel" aria-labelledby="tab-todo" hidden>
+      <form id="todoForm" class="todo-form card" autocomplete="off">
+        <label class="sr-only" for="todoTitle">할일 제목</label>
+        <input id="todoTitle" class="input todo-form__title" type="text" maxlength="80" placeholder="새 할일을 입력하세요">
+        <label class="sr-only" for="todoAssignee">담당</label>
+        <select id="todoAssignee" class="select">
+          <option value="kelly">Kelly</option>
+          <option value="bibi">bibi · 피클</option>
+          <option value="claude">클로드 · Claude</option>
+          <option value="lucia">루시아 · 뮤즈</option>
+        </select>
+        <button id="todoAddBtn" class="btn btn--primary" type="submit">추가</button>
+      </form>
+      <p id="todoHint" class="hint hint--todo" hidden>데모 모드에서는 보기만 돼요. <button type="button" class="link-btn" data-goto="settings">연동 설정</button>에서 Firebase를 연결하면 할일을 추가하고 실시간으로 공유할 수 있어요.</p>
+      <div id="todoBoard" class="board" aria-live="polite"></div>
+    </section>
+
+    <!-- 연동 설정 -->
+    <section id="panel-settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="settings-grid">
+        <section class="card setting-card" aria-labelledby="fbCardTitle">
+          <div class="card-head">
+            <h2 id="fbCardTitle" class="card-title">
+              <span class="card-icon card-icon--lavender" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>
+              </span>
+              Firebase Realtime Database
+            </h2>
+            <span id="fbBadge" class="mini-badge">데모 모드</span>
+          </div>
+          <p class="card-desc">Firebase 실시간 DB 주소를 저장하면 채팅방과 할일 보드가 1초 안에 자동으로 동기화돼요.</p>
+          <form id="fbForm" class="field-stack" novalidate>
+            <label class="field-label" for="fbUrlInput">Realtime Database URL</label>
+            <input id="fbUrlInput" class="input input--url" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://your-project-default-rtdb.firebaseio.com/">
+            <p id="fbUrlMsg" class="field-msg" aria-live="polite"></p>
+            <div class="btn-row">
+              <button id="fbConnectBtn" class="btn btn--primary" type="submit">저장하고 연결</button>
+              <button id="fbDisconnectBtn" class="btn btn--ghost" type="button" hidden>연결 해제</button>
+            </div>
+          </form>
+          <div class="conn-status" id="fbStatusRow">
+            <span id="fbStatusDot" class="dot" aria-hidden="true"></span>
+            <span id="fbStatus">아직 연동되지 않았어요. 아래 가이드를 보고 Firebase DB 주소를 입력해 주세요.</span>
+          </div>
+          <p class="note-line">주소는 이 브라우저의 <code>localStorage</code>에만 저장되고 저장소 코드에는 들어가지 않아요.</p>
+        </section>
+
+        <section class="card setting-card" aria-labelledby="keyCardTitle">
+          <div class="card-head">
+            <h2 id="keyCardTitle" class="card-title">
+              <span class="card-icon card-icon--peach" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5 20 4M17 4h3v3"/><path d="M11 13a4 4 0 1 0-5.6 5.6A4 4 0 0 0 11 13Z"/><path d="m9.5 11.5 8.5-8.5"/></svg>
+              </span>
+              Claude API 키 <span class="optional">선택</span>
+            </h2>
+            <span id="claudeKeyBadge" class="mini-badge">저장 안 됨</span>
+          </div>
+          <p class="card-desc">나중에 클로드 기능을 붙일 때 쓸 키예요. 지금은 저장만 하고 어디로도 보내지 않아요.</p>
+          <form id="claudeKeyForm" class="field-stack" autocomplete="off">
+            <label class="field-label" for="claudeKeyInput">API 키</label>
+            <div class="input-group">
+              <input id="claudeKeyInput" class="input input--secret" type="password" spellcheck="false" autocomplete="new-password" placeholder="sk-ant-... (선택)">
+              <button id="claudeKeyToggle" class="btn btn--ghost btn--sm" type="button" aria-pressed="false">보기</button>
+            </div>
+            <p id="claudeKeyMsg" class="field-msg field-msg--muted" aria-live="polite"></p>
+            <div class="btn-row">
+              <button id="claudeKeySaveBtn" class="btn btn--primary" type="submit">키 저장</button>
+              <button id="claudeKeyDeleteBtn" class="btn btn--ghost" type="button" hidden>삭제</button>
+            </div>
+          </form>
+          <p class="note-line">키는 이 브라우저의 <code>localStorage</code>에만 저장되고 서버로 전송되지 않아요.</p>
+        </section>
+      </div>
+
+      <section class="card guide-card" aria-labelledby="guideTitle">
+        <div class="card-head">
+          <h2 id="guideTitle" class="card-title">
+            <span class="card-icon card-icon--lavender" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.5"/></svg>
+            </span>
+            Firebase 연결 가이드
+          </h2>
+          <span class="section-hint">처음 한 번만 설정하면 돼요</span>
+        </div>
+        <div class="guide-body">
+          <ol class="steps">
+            <li><a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer">Firebase 콘솔</a>에 접속해 <strong>프로젝트 만들기</strong>를 눌러요.</li>
+            <li>왼쪽 메뉴 <strong>빌드 → Realtime Database</strong>에서 <strong>데이터베이스 만들기</strong>를 선택해요. 위치는 가까운 곳(예: asia-southeast1)을 고르고, 보안 규칙은 <strong>테스트 모드</strong>로 시작해요.</li>
+            <li><strong>데이터</strong> 탭 맨 위에 보이는 주소를 복사해요.<br><code class="inline-code">https://내-프로젝트-default-rtdb.firebaseio.com/</code></li>
+            <li><strong>규칙(Rules)</strong> 탭에 오른쪽 규칙을 붙여넣고 <strong>게시</strong>를 눌러요.</li>
+            <li>이 페이지의 <strong>Realtime Database URL</strong> 칸에 주소를 붙여넣고 <strong>저장하고 연결</strong>을 눌러요.</li>
+          </ol>
+          <div class="rules-box">
+            <div class="rules-head">
+              <span>데이터베이스 규칙</span>
+              <button id="copyRulesBtn" class="btn btn--dark btn--xs" type="button">복사</button>
+            </div>
+            <pre class="code-block"><code id="rulesCode">{
+  "rules": {
+    "studio": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}</code></pre>
+            <p class="rules-note"><code>studio</code> 경로만 여는 규칙이에요. 주소를 아는 사람은 누구나 읽고 쓸 수 있으니 민감한 내용은 올리지 말고 개인용으로만 써 주세요. 더 안전하게 쓰려면 Firebase Authentication을 붙여 규칙을 좁힐 수 있어요.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card note-card" aria-labelledby="noteTitle">
+        <h2 id="noteTitle" class="card-title">
+          <span class="card-icon card-icon--mint" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 9.5 4-1.2 7-5.1 7-9.5V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          </span>
+          보안 · 개인정보 안내
+        </h2>
+        <ul class="note-list">
+          <li>이 페이지는 Public 저장소의 GitHub Pages로 배포돼요. 코드에는 개인정보·이메일·API 키·시트 ID를 넣지 않았어요.</li>
+          <li>Firebase DB 주소와 Claude API 키는 오직 이 브라우저의 <code>localStorage</code>에만 저장돼요. 다른 기기에서는 다시 입력해 주세요.</li>
+          <li>채팅과 할일은 Firebase에 저장되며, 안내한 규칙에서는 주소를 아는 사람이면 누구나 볼 수 있어요. 민감한 내용은 올리지 마세요.</li>
+          <li>브라우저 저장 데이터를 지우거나 이 앱의 사이트 데이터를 삭제하면 저장된 주소와 키도 함께 지워져요.</li>
+        </ul>
+      </section>
+    </section>
+  </main>
+
+  <footer class="footer">Kelly 스튜디오 · GitHub Pages + Firebase Realtime Database</footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <template id="tpl-member">
+    <article class="member">
+      <div class="member__avatar" aria-hidden="true"><span class="member__initial"></span></div>
+      <div class="member__body">
+        <div class="member__top">
+          <h3 class="member__name"></h3>
+          <span class="member__role"></span>
+        </div>
+        <div class="member__status">
+          <span class="dot" aria-hidden="true"></span>
+          <span class="member__statusText"></span>
+        </div>
+        <p class="member__note"></p>
+      </div>
+    </article>
+  </template>
+
+  <template id="tpl-message">
+    <article class="msg">
+      <div class="msg__avatar" aria-hidden="true"></div>
+      <div class="msg__content">
+        <div class="msg__meta">
+          <span class="msg__name"></span>
+          <time class="msg__time"></time>
+        </div>
+        <div class="msg__bubble"></div>
+      </div>
+    </article>
+  </template>
+
+  <template id="tpl-todo">
+    <article class="todo">
+      <h4 class="todo__title"></h4>
+      <div class="todo__meta">
+        <span class="todo__assignee"><span class="dot" aria-hidden="true"></span><span class="todo__assigneeName"></span></span>
+        <time class="todo__time"></time>
+      </div>
+      <div class="todo__actions"></div>
+    </article>
+  </template>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

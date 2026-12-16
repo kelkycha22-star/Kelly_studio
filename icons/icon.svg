@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Kelly 스튜디오">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b8a8f4"/>
+      <stop offset="0.55" stop-color="#8f7ddc"/>
+      <stop offset="1" stop-color="#6d58c5"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="url(#g)"/>
+  <path d="M256 104 C269 199 313 243 408 256 C313 269 269 313 256 408 C243 313 199 269 104 256 C199 243 243 199 256 104 Z" fill="#ffffff"/>
+  <circle cx="386" cy="126" r="20" fill="#ffffff" opacity="0.86"/>
+  <circle cx="128" cy="384" r="11" fill="#ffffff" opacity="0.62"/>
+</svg>
