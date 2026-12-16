@@ -311,7 +311,8 @@ html[data-skin="midnight"] {
 
 html {
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 84px;
+  /* 상단 바가 스티키가 아니므로 포커스 이동 시 아주 작은 여백만 둔다 */
+  scroll-padding-top: 12px;
   overflow-y: auto;
   overscroll-behavior-y: auto;
   background: var(--bg);
@@ -400,9 +401,8 @@ textarea:focus-visible {
 /* ---------- 상단 바 ---------- */
 
 .topbar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
+  /* 스크롤해도 고정하지 않는다: 상단 바가 본문(탭·카드 등)을 가리지 않고 자연스럽게 올라가게 */
+  position: static;
   background: var(--glass);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   backdrop-filter: blur(20px) saturate(160%);
@@ -2109,10 +2109,12 @@ textarea:focus-visible {
 @media (max-width: 760px) {
   .today { display: none; }
 
-  .topbar__inner { padding: 10px 14px 8px; }
-  .skinbar { padding: 0 14px 9px; }
-  .shell { padding: 16px 14px 10px; }
-  .brand__logo { width: 36px; height: 36px; border-radius: 11px; }
+  .topbar__inner { padding: 8px 14px 6px; gap: 8px; }
+  .topbar__right { gap: 8px; }
+  .skinbar { padding: 0 14px 8px; gap: 8px; }
+  .shell { padding: 14px 14px 10px; }
+  .brand { gap: 9px; }
+  .brand__logo { width: 34px; height: 34px; border-radius: 11px; }
   .brand__text h1 { font-size: 1.04rem; }
   .brand__text p { font-size: 0.68rem; }
 
