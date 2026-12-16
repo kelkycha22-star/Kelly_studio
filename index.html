@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Kelly 스튜디오</title>
-  <meta name="description" content="Kelly의 1인 AI 오피스 — 피클, 클로드, 루시아와 함께하는 실시간 협업 공간">
+  <meta name="description" content="Kelly의 1인 AI 오피스 — 피클, 클로드, 루시아, 제미나이와 함께하는 실시간 협업 공간">
   <meta id="themeColor" name="theme-color" content="#f5f1fc">
   <meta name="color-scheme" content="light">
   <!-- 저장된 배경 스킨을 첫 페인트 전에 적용해 깜박임을 막는다 -->
@@ -28,7 +28,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
   <header class="topbar">
@@ -110,7 +110,7 @@
     <section class="team" aria-labelledby="teamTitle">
       <div class="section-head">
         <h2 id="teamTitle">우리 팀</h2>
-        <span class="section-hint">함께 일하는 세 AI</span>
+        <span class="section-hint">함께 일하는 네 AI</span>
       </div>
       <div id="memberGrid" class="team__grid"></div>
     </section>
@@ -153,6 +153,7 @@
             <option value="bibi">bibi · 피클</option>
             <option value="claude">클로드 · Claude</option>
             <option value="lucia">루시아 · 뮤즈</option>
+            <option value="gemini">제미나이 · Gemini</option>
           </select>
           <label class="sr-only" for="chatInput">메시지</label>
           <input id="chatInput" class="input" type="text" maxlength="500" enterkeyhint="send" placeholder="메시지를 입력하세요">
@@ -173,6 +174,7 @@
           <option value="bibi">bibi · 피클</option>
           <option value="claude">클로드 · Claude</option>
           <option value="lucia">루시아 · 뮤즈</option>
+          <option value="gemini">제미나이 · Gemini</option>
         </select>
         <label class="sr-only" for="todoCategory">카테고리</label>
         <select id="todoCategory" class="select todo-form__cat">
@@ -377,6 +379,6 @@
     </article>
   </template>
 
-  <script type="module" src="app.js?v=9"></script>
+  <script type="module" src="app.js?v=10"></script>
 </body>
 </html>

@@ -30,12 +30,14 @@ const PEOPLE = {
   bibi:  { id: 'bibi',  name: 'bibi',  role: '피클',  short: 'b', symbol: '💎', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
   claude:{ id: 'claude',name: '클로드', role: 'Claude', short: 'C', symbol: '🧡', color: '#e3a781', color2: '#c4784f', dot: '#cf8659' },
   lucia: { id: 'lucia', name: '루시아', role: '뮤즈',  short: 'L', symbol: '💜', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
+  gemini:{ id: 'gemini',name: '제미나이', role: 'Gemini', short: 'G', symbol: '🔷', color: '#6cb6ea', color2: '#3b82f6', dot: '#4f9fe0' },
 };
 
 const MEMBERS = {
   bibi:   { name: 'bibi',   roleTag: '피클',   fullRole: '개인 비서 · 실행 담당', demoStatus: 'working', demoNote: '오늘 할 일을 정리하고 있어요' },
   claude: { name: '클로드', roleTag: 'Claude', fullRole: '기획 · 글 다듬기',     demoStatus: 'working', demoNote: '기획안 초안을 다듬고 있어요' },
   lucia:  { name: '루시아', roleTag: '뮤즈',   fullRole: '콘텐츠 · 인스타 분석', demoStatus: 'online',  demoNote: '콘텐츠 아이디어를 메모 중이에요' },
+  gemini: { name: '제미나이', roleTag: 'Gemini', fullRole: '기획 · 문서 · 시트 검토', demoStatus: 'online',  demoNote: 'IG-002 1차 결론안을 검토하고 있어요' },
 };
 
 const STATUS_META = {
