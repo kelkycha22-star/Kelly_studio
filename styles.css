@@ -491,6 +491,8 @@ textarea:focus-visible {
 }
 
 .pill--demo .dot { background: var(--muted); }
+.pill--locked { background: var(--glass-2); border-color: var(--line-strong); color: var(--ink-soft); }
+.pill--locked .dot { background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .pill--wait { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); }
 .pill--wait .dot { background: var(--warn); animation: pulse 1.4s ease-in-out infinite; }
 .pill--ok { background: var(--good-soft); border-color: var(--good-line); color: var(--good-ink); }
@@ -1512,11 +1514,12 @@ textarea:focus-visible {
 
 .todo__badge::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: currentColor;
   flex: none;
+  opacity: 0.55;
 }
 
 .todo__badge--eye { color: var(--cat-eye); border-color: var(--cat-eye-line); background: var(--cat-eye-soft); }

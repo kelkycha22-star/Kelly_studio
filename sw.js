@@ -1,11 +1,13 @@
 /* Kelly 스튜디오 — service worker (offline shell) */
 
 const CACHE_NAME = 'kelly-studio-v5';
+// index.html의 ?v= 값과 맞춰 둔다(새 버전을 낼 때 함께 올린다).
+const ASSET_VERSION = '5';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  `./styles.css?v=${ASSET_VERSION}`,
+  `./app.js?v=${ASSET_VERSION}`,
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',

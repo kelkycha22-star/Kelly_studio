@@ -144,7 +144,7 @@ studio/
 ## 파일 구성
 
 ```
-index.html                 화면 구조 · 탭 · 잠금 화면 · 템플릿
+index.html                 화면 구조 · 탭 · 잠금 화면 · 템플릿 (`styles.css?v=` · `app.js?v=` 버전 표기)
 styles.css                 스킨 4종(라벤더·피치·세이지·미드나잇) 글래스모피즘 테마, 반응형, PWA 스타일
 app.js                     UI 렌더링 · localStorage · 패스코드 잠금 · REST/SSE 동기화
 manifest.json              PWA 매니페스트 (홈 화면 추가)

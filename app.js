@@ -565,7 +565,7 @@ function renderTodoFilters() {
   const bar = $('#todoFilters');
   if (!bar) return;
   const counts = categoryCounts();
-  const items = [{ id: FILTER_ALL, emoji: '🗂', name: '전체' }]
+  const items = [{ id: FILTER_ALL, emoji: '🗂️', name: '전체' }]
     .concat(CATEGORY_ORDER.map((id) => ({ id, emoji: CATEGORIES[id].emoji, name: CATEGORIES[id].name })));
 
   const frag = document.createDocumentFragment();
@@ -1290,7 +1290,7 @@ function showLockScreen(message = '') {
 
   const pill = $('#connPill');
   if (pill) {
-    pill.className = 'pill pill--error';
+    pill.className = 'pill pill--locked';
     const label = $('#connPillText');
     if (label) label.textContent = '잠김';
   }
