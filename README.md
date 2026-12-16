@@ -46,9 +46,30 @@ Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·�
 2. **저장하고 연결** 클릭 → 상단 배지가 `실시간 연결됨`으로 바뀌면 완료
 3. (선택) **Claude API 키**를 입력해 **키 저장** — 이 브라우저의 `localStorage`에만 보관하며 어디로도 전송하지 않습니다.
 
+### 3. 링크(`?db=`)로 주소 전달하기
+
+공개 저장소 코드에는 Firebase 주소를 하드코딩하지 않았습니다. 대신 아래처럼 `db` 쿼리 파라미터로 주소를 전달하면 페이지가 자동으로
+
+1. 주소를 검증(`*.firebaseio.com` 또는 `*.firebasedatabase.app`, https)한 뒤
+2. 브라우저 `localStorage`에 저장하고
+3. 주소창에서 `db` 쿼리를 지워 깔끔하게 정리한 다음
+4. 바로 Firebase 실시간 연결을 시작합니다.
+
+```
+https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtdb.firebaseio.com/
+```
+
+잘못된 주소는 저장하지 않고 쿼리만 지웁니다. `db` 파라미터는 페이지가 열릴 때 한 번 처리되며, 이후에는 `localStorage`(`kellyStudio.firebaseUrl`)의 주소로 자동 연결됩니다.
+
 ## Firebase 데이터 구조
 
-모든 데이터는 데이터베이스 루트의 `studio` 경로 아래에 저장됩니다.
+모든 데이터는 데이터베이스 루트의 `studio` 경로 아래에 저장됩니다. 아래 경로가 앱이 실제로 읽고(`onValue`) 쓰는(`push` / `update` / `remove`) 유일한 위치입니다.
+
+| 데이터 | 정확한 JSON 경로 | 필드 | 쓰는 곳 |
+| --- | --- | --- | --- |
+| 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
+| 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms) | 할일 추가·상태 변경·삭제 |
+| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 실시간 표시(읽기) |
 
 ```
 studio/
@@ -66,13 +87,26 @@ studio/
     └── note: string
 ```
 
-`members`는 `bibi`, `claude`, `lucia` 키로 상태를 올려 두면 멤버 카드에 실시간으로 반영됩니다. 예:
+- `members`는 `bibi`, `claude`, `lucia` 키로 상태를 올려 두면 멤버 카드에 실시간으로 반영됩니다.
+- `messages`는 `ts`, `todos`는 `createdAt` 오름차순으로 표시됩니다.
+- `ts`/`createdAt`이 없으면 0으로 정렬되고 시간은 표시되지 않습니다.
+- 알 수 없는 `sender`/`assignee`도 문자열 그대로 이름으로 표시되며, 알 수 없는 `status`는 `todo`로 취급됩니다.
+
+### 초기 데이터 시드 예시
 
 ```json
 {
   "studio": {
     "members": {
-      "bibi": { "status": "working", "note": "오늘 할 일을 정리하고 있어요" }
+      "bibi":   { "status": "working", "note": "오늘 할 일을 정리하고 있어요" },
+      "claude": { "status": "working", "note": "기획안 초안을 다듬고 있어요" },
+      "lucia":  { "status": "online",  "note": "콘텐츠 아이디어를 메모 중이에요" }
+    },
+    "messages": {
+      "seed-1": { "sender": "bibi", "text": "좋은 아침이에요, Kelly님!", "ts": 1765858800000 }
+    },
+    "todos": {
+      "seed-1": { "title": "주간 일정 정리하기", "assignee": "bibi", "status": "doing", "createdAt": 1765858800000 }
     }
   }
 }

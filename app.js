@@ -1120,13 +1120,41 @@ async function copyText(text) {
 
 /* ---------- 시작 ---------- */
 
+// `?db=...` 쿼리로 Firebase DB 주소를 전달받으면 localStorage에 저장하고 주소창을 정리한다.
+// (공개 저장소 코드에는 DB 주소를 하드코딩하지 않는다.)
+function takeDbFromQuery() {
+  let params;
+  try {
+    params = new URLSearchParams(location.search);
+  } catch (_err) {
+    return { found: false, url: '' };
+  }
+  if (!params.has('db')) return { found: false, url: '' };
+
+  const raw = params.get('db') || '';
+  params.delete('db');
+  const query = params.toString();
+  const clean = `${location.pathname}${query ? `?${query}` : ''}${location.hash || ''}`;
+  try { history.replaceState(null, '', clean); } catch (_err) { /* ignore */ }
+
+  const checked = normalizeDbUrl(raw);
+  return { found: true, url: checked.ok ? checked.url : '', error: checked.ok ? '' : checked.error };
+}
+
 function init() {
   const todayLabel = $('#todayLabel');
   if (todayLabel) todayLabel.textContent = dayFmt.format(new Date());
 
   bindEvents();
 
-  const storedUrl = storageGet(STORAGE_KEY_DB);
+  const queryDb = takeDbFromQuery();
+  let storedUrl = storageGet(STORAGE_KEY_DB);
+  let usedQueryDb = false;
+  if (queryDb.found && queryDb.url) {
+    storedUrl = queryDb.url;
+    usedQueryDb = true;
+    storageSet(STORAGE_KEY_DB, queryDb.url);
+  }
   const savedInput = $('#fbUrlInput');
 
   if (storedUrl) {
@@ -1141,6 +1169,7 @@ function init() {
       renderAll();
       applyConn('connecting');
       connectFirebase(state.fbUrl);
+      if (usedQueryDb) toast('전달받은 Firebase 주소를 저장하고 연결을 시작했어요.');
     } else {
       storageRemove(STORAGE_KEY_DB);
       setActiveTab(initialTabFromHash(), { updateHash: false });
