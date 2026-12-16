@@ -13,6 +13,7 @@
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
 const STORAGE_KEY_UNLOCKED = 'kellyStudio.unlockedHash';
+const STORAGE_KEY_SKIN = 'kellyStudio.skin';
 
 // 패스코드 잠금: SHA-256(LOCK_SALT + 입력값) == PASSCODE_HASH 이면 해제
 const LOCK_SALT = 'kelly-studio-lock-2026';
@@ -25,10 +26,10 @@ const CONNECT_TIMEOUT_MS = 12000;
 /* ---------- 사람들 ---------- */
 
 const PEOPLE = {
-  kelly: { id: 'kelly', name: 'Kelly', role: '나', short: 'K', color: '#a493e6', color2: '#7561c9', dot: '#8a78d6' },
-  bibi:  { id: 'bibi',  name: 'bibi',  role: '피클',  short: 'b', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
-  claude:{ id: 'claude',name: '클로드', role: 'Claude', short: 'C', color: '#e3a781', color2: '#c4784f', dot: '#cf8659' },
-  lucia: { id: 'lucia', name: '루시아', role: '뮤즈',  short: 'L', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
+  kelly: { id: 'kelly', name: 'Kelly', role: '나', short: 'K', symbol: '✨', color: '#a493e6', color2: '#7561c9', dot: '#8a78d6' },
+  bibi:  { id: 'bibi',  name: 'bibi',  role: '피클',  short: 'b', symbol: '💎', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
+  claude:{ id: 'claude',name: '클로드', role: 'Claude', short: 'C', symbol: '🧡', color: '#e3a781', color2: '#c4784f', dot: '#cf8659' },
+  lucia: { id: 'lucia', name: '루시아', role: '뮤즈',  short: 'L', symbol: '💜', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
 };
 
 const MEMBERS = {
@@ -49,6 +50,24 @@ const COLUMNS = [
   { id: 'doing', title: '진행 중', color: '#d08a2e' },
   { id: 'done',  title: '완료',    color: '#2fa37f' },
 ];
+
+/* 배경 스킨: <html data-skin> + CSS 변수로 전환, 선택은 localStorage에 저장 */
+const SKINS = [
+  { id: 'lavender', name: '라벤더 미스트', theme: '#f5f1fc' },
+  { id: 'peach',    name: '피치 블라썸',   theme: '#fdf3ec' },
+  { id: 'sage',     name: '모닝 세이지',   theme: '#eff6f1' },
+  { id: 'midnight', name: '미드나잇',      theme: '#0d0f22' },
+];
+
+/* 할일 카테고리: 새 항목은 드롭다운으로 고르고, 없으면 제목에서 추론한다 */
+const CATEGORIES = {
+  eye:    { id: 'eye',    emoji: '👓', name: '안경테',  label: '안경테 · EYE-001' },
+  ig:     { id: 'ig',     emoji: '📱', name: '인스타',  label: '인스타 · IG-001' },
+  studio: { id: 'studio', emoji: '🏢', name: '스튜디오', label: '스튜디오 · 운영' },
+  life:   { id: 'life',   emoji: '📝', name: '일상',    label: '일상 · 기타' },
+};
+const CATEGORY_ORDER = ['eye', 'ig', 'studio', 'life'];
+const FILTER_ALL = 'all';
 
 const EMPTY_ICONS = {
   chat: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/><path d="M8 11h8M8 15h5"/></svg>',
@@ -131,6 +150,8 @@ const state = {
   activeTab: 'chat',
   conn: 'demo',
   connMessage: '',
+  skin: 'lavender',
+  todoFilter: FILTER_ALL,
 };
 
 let messages = [];
@@ -177,15 +198,24 @@ function buildDemoData() {
     ],
     todos: [
       {
-        id: 'demo-t1', title: '주간 일정 정리하기', assignee: 'bibi', status: 'doing', createdAt: now - 3 * 3600000,
+        id: 'demo-t1', title: '주간 일정 정리하기', assignee: 'bibi', status: 'doing', createdAt: now - 3 * 3600000, category: 'life',
         detail: '월요일 오전: 주간 회의 준비\n화요일: 일정 확인 및 정리\n금요일: 주말 계획 점검',
         links: [{ label: '주간 일정 예시 문서', url: 'https://example.com/kelly-studio/weekly-plan' }],
       },
       {
-        id: 'demo-t2', title: '기획안 초안 다듬기', assignee: 'claude', status: 'todo', createdAt: now - 2 * 3600000,
+        id: 'demo-t2', title: '기획안 초안 다듬기', assignee: 'claude', status: 'todo', createdAt: now - 2 * 3600000, category: 'studio',
         detail: '초안 1차 다듬기 완료\n다음 단계: 의견 반영 후 2차 수정',
       },
-      { id: 'demo-t3', title: '콘텐츠 아이디어 메모 정리', assignee: 'lucia', status: 'done', createdAt: now - 5 * 3600000 },
+      {
+        id: 'demo-t3', title: '[IG-001] 콘텐츠 아이디어 메모 정리', assignee: 'lucia', status: 'done', createdAt: now - 5 * 3600000, category: 'ig',
+      },
+      {
+        id: 'demo-t4', title: '[EYE-001] 안경테 후보 비교하고 시착 순서 정하기', assignee: 'bibi', status: 'todo', createdAt: now - 90 * min, category: 'eye',
+      },
+      {
+        id: 'demo-t5', title: '[IG-001] 릴스 3개 캡션 초안', assignee: 'lucia', status: 'doing', createdAt: now - 50 * min, category: 'ig',
+        detail: '첫 화면 문장은 한 줄로 짧게, 마지막에 질문 하나 남기기',
+      },
     ],
   };
 }
@@ -227,15 +257,19 @@ function snapshotToTodos(val) {
   if (!val || typeof val !== 'object') return [];
   return Object.entries(val)
     .filter(([, v]) => v && typeof v === 'object' && typeof v.title === 'string' && v.title.trim() !== '')
-    .map(([id, v]) => ({
-      id,
-      title: String(v.title).slice(0, 200),
-      assignee: typeof v.assignee === 'string' && v.assignee.trim() ? v.assignee.trim().slice(0, 32) : 'kelly',
-      status: COLUMNS.some((c) => c.id === v.status) ? v.status : 'todo',
-      createdAt: typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? v.createdAt : 0,
-      detail: typeof v.detail === 'string' ? v.detail.trim().slice(0, 2000) : '',
-      links: sanitizeTodoLinks(v.links),
-    }))
+    .map(([id, v]) => {
+      const title = String(v.title).slice(0, 200);
+      return {
+        id,
+        title,
+        assignee: typeof v.assignee === 'string' && v.assignee.trim() ? v.assignee.trim().slice(0, 32) : 'kelly',
+        status: COLUMNS.some((c) => c.id === v.status) ? v.status : 'todo',
+        createdAt: typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? v.createdAt : 0,
+        detail: typeof v.detail === 'string' ? v.detail.trim().slice(0, 2000) : '',
+        links: sanitizeTodoLinks(v.links),
+        category: normalizeCategory(v.category, title),
+      };
+    })
     .sort((a, b) => (a.createdAt - b.createdAt) || a.id.localeCompare(b.id));
 }
 
@@ -292,7 +326,9 @@ function renderMembers() {
     node.style.setProperty('--mc2', person.color2);
 
     const initial = $('.member__initial', node);
-    initial.textContent = person.short;
+    initial.textContent = person.symbol || person.short;
+    initial.setAttribute('role', 'img');
+    initial.setAttribute('aria-label', `${m.name} 심볼`);
     $('.member__name', node).textContent = m.name;
     const role = $('.member__role', node);
     role.textContent = m.roleTag;
@@ -394,7 +430,7 @@ function buildMessageEl(msg) {
   node.style.setProperty('--mc', person.color);
   node.style.setProperty('--mc2', person.color2);
 
-  $('.msg__avatar', node).textContent = person.short;
+  $('.msg__avatar', node).textContent = person.symbol || person.short;
   const name = $('.msg__name', node);
   name.textContent = person.role && msg.sender !== 'kelly' ? `${person.name} · ${person.role}` : person.name;
   $('.msg__time', node).textContent = formatTime(msg.ts);
@@ -459,9 +495,100 @@ function renderChat() {
   }
 
   list.dataset.rendered = '1';
+  renderSummary();
   if (firstRender || nearBottom) {
     requestAnimationFrame(scrollChatToBottom);
   }
+}
+
+/* ---------- 배경 스킨 ---------- */
+
+function applySkin(rawId, options = {}) {
+  const { save = true, announce = false } = options;
+  const meta = SKINS.find((s) => s.id === rawId) || SKINS[0];
+  state.skin = meta.id;
+  document.documentElement.setAttribute('data-skin', meta.id);
+  const themeMeta = document.getElementById('themeColor');
+  if (themeMeta) themeMeta.setAttribute('content', meta.theme);
+  for (const btn of $$('.skinchip')) {
+    const active = btn.dataset.skinChip === meta.id;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (save) storageSet(STORAGE_KEY_SKIN, meta.id);
+  if (announce) toast(`${meta.name} 스킨으로 바꿨어요.`);
+}
+
+function initialSkin() {
+  const stored = storageGet(STORAGE_KEY_SKIN) || '';
+  return SKINS.some((s) => s.id === stored) ? stored : SKINS[0].id;
+}
+
+/* ---------- 카테고리 · 현황 ---------- */
+
+/** `category`가 없는 예전 항목은 제목의 `[EYE-001]`·`[IG-001]` 같은 표시로 추론한다. */
+function inferCategory(title) {
+  const text = String(title || '');
+  if (/(^|[^a-z])eye[-\s]?0*1/i.test(text)) return 'eye';
+  if (/(^|[^a-z])ig[-\s]?0*1/i.test(text)) return 'ig';
+  if (/오피스|스튜디오|studio/i.test(text)) return 'studio';
+  return 'life';
+}
+
+function normalizeCategory(raw, title) {
+  const id = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (Object.prototype.hasOwnProperty.call(CATEGORIES, id)) return id;
+  return inferCategory(title);
+}
+
+function categoryCounts() {
+  const counts = { all: 0 };
+  for (const id of CATEGORY_ORDER) counts[id] = 0;
+  for (const todo of todos) {
+    counts.all += 1;
+    if (Object.prototype.hasOwnProperty.call(CATEGORIES, todo.category)) counts[todo.category] += 1;
+  }
+  return counts;
+}
+
+function renderSummary() {
+  const set = (selector, value) => {
+    const node = $(selector);
+    if (node) node.textContent = String(value);
+  };
+  set('#statDoing', todos.filter((t) => t.status === 'doing').length);
+  set('#statDone', todos.filter((t) => t.status === 'done').length);
+  set('#statChat', messages.length);
+}
+
+function renderTodoFilters() {
+  const bar = $('#todoFilters');
+  if (!bar) return;
+  const counts = categoryCounts();
+  const items = [{ id: FILTER_ALL, emoji: '🗂', name: '전체' }]
+    .concat(CATEGORY_ORDER.map((id) => ({ id, emoji: CATEGORIES[id].emoji, name: CATEGORIES[id].name })));
+
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const active = state.todoFilter === item.id;
+    const btn = el('button', `filter filter--${item.id}${active ? ' is-active' : ''}`);
+    btn.type = 'button';
+    btn.dataset.filter = item.id;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.append(
+      el('span', '', item.emoji),
+      el('span', '', item.name),
+      el('span', 'filter__count', String(counts[item.id] || 0)),
+    );
+    frag.appendChild(btn);
+  }
+  bar.replaceChildren(frag);
+}
+
+function setTodoFilter(rawId) {
+  const id = rawId === FILTER_ALL || Object.prototype.hasOwnProperty.call(CATEGORIES, rawId) ? rawId : FILTER_ALL;
+  state.todoFilter = id;
+  renderTodo();
 }
 
 /* ---------- 할일 보드 ---------- */
@@ -489,6 +616,12 @@ function buildTodoEl(todo, interactive) {
   const person = senderInfo(todo.assignee);
   const node = $('#tpl-todo').content.firstElementChild.cloneNode(true);
   if (todo.status === 'done') node.classList.add('todo--done');
+
+  const category = CATEGORIES[todo.category] || CATEGORIES.life;
+  const badge = $('.todo__badge', node);
+  badge.classList.add(`todo__badge--${category.id}`);
+  badge.textContent = `${category.emoji} ${category.label}`;
+  badge.title = `${category.label} 카테고리`;
 
   $('.todo__title', node).textContent = todo.title;
   const assignee = $('.todo__assignee', node);
@@ -563,6 +696,8 @@ function renderTodo() {
   const board = $('#todoBoard');
   if (!board) return;
   board.replaceChildren();
+  renderTodoFilters();
+  renderSummary();
 
   const interactive = state.mode === 'connected';
 
@@ -581,6 +716,8 @@ function renderTodo() {
     return;
   }
 
+  const visible = todos.filter((t) => state.todoFilter === FILTER_ALL || t.category === state.todoFilter);
+
   const frag = document.createDocumentFragment();
   for (const col of COLUMNS) {
     const colEl = el('section', 'column');
@@ -593,13 +730,18 @@ function renderTodo() {
     dot.style.background = col.color;
     title.append(dot, el('span', '', col.title));
 
-    const list = todos.filter((t) => t.status === col.id);
+    const list = visible.filter((t) => t.status === col.id);
     head.append(title, el('span', 'column__count', String(list.length)));
     colEl.appendChild(head);
 
     const cards = el('div', 'column__cards');
     if (list.length === 0) {
-      const emptyText = col.id === 'done' ? '완료한 일이 아직 없어요' : '여기에 할일이 표시돼요';
+      let emptyText;
+      if (state.todoFilter !== FILTER_ALL) {
+        emptyText = `${CATEGORIES[state.todoFilter].name} 할일이 여기엔 없어요`;
+      } else {
+        emptyText = col.id === 'done' ? '완료한 일이 아직 없어요' : '여기에 할일이 표시돼요';
+      }
       cards.appendChild(el('p', 'column__empty', emptyText));
     } else {
       for (const todo of list) cards.appendChild(buildTodoEl(todo, interactive));
@@ -1085,7 +1227,7 @@ function updateModeUi() {
   const chatHint = $('#chatHint');
   if (chatHint) chatHint.hidden = connected;
 
-  for (const id of ['todoTitle', 'todoDetail', 'todoAssignee', 'todoAddBtn']) {
+  for (const id of ['todoTitle', 'todoDetail', 'todoAssignee', 'todoCategory', 'todoAddBtn']) {
     const node = document.getElementById(id);
     if (node) node.disabled = !connected;
   }
@@ -1288,6 +1430,26 @@ function handleWriteError(err, fallbackMessage) {
 }
 
 function bindEvents() {
+  // 배경 스킨 전환
+  const skinList = $('#skinList');
+  if (skinList) {
+    skinList.addEventListener('click', (event) => {
+      const btn = event.target.closest('.skinchip');
+      if (!btn) return;
+      applySkin(btn.dataset.skinChip, { announce: true });
+    });
+  }
+
+  // 할일 카테고리 필터
+  const todoFilters = $('#todoFilters');
+  if (todoFilters) {
+    todoFilters.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-filter]');
+      if (!btn) return;
+      setTodoFilter(btn.dataset.filter);
+    });
+  }
+
   // 탭 클릭
   for (const btn of $$('.tab')) {
     btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
@@ -1423,9 +1585,11 @@ function bindEvents() {
       }
       const assigneeEl = $('#todoAssignee');
       const assignee = Object.prototype.hasOwnProperty.call(PEOPLE, assigneeEl.value) ? assigneeEl.value : 'kelly';
+      const categoryEl = $('#todoCategory');
+      const category = normalizeCategory(categoryEl ? categoryEl.value : '', title);
       const detailEl = $('#todoDetail');
       const detail = detailEl ? detailEl.value.trim() : '';
-      const body = { title: title.slice(0, 80), assignee, status: 'todo', createdAt: Date.now() };
+      const body = { title: title.slice(0, 80), assignee, status: 'todo', createdAt: Date.now(), category };
       if (detail) body.detail = detail.slice(0, 1000);
       try {
         await dbFetch(`${DB_ROOT}/todos`, {
@@ -1434,6 +1598,10 @@ function bindEvents() {
         });
         titleEl.value = '';
         if (detailEl) detailEl.value = '';
+        if (state.todoFilter !== FILTER_ALL && state.todoFilter !== category) {
+          state.todoFilter = category;
+          renderTodo();
+        }
         titleEl.focus();
       } catch (err) {
         handleWriteError(err, '할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
@@ -1686,6 +1854,8 @@ function takeConfigFromQuery() {
 async function init() {
   const todayLabel = $('#todayLabel');
   if (todayLabel) todayLabel.textContent = dayFmt.format(new Date());
+
+  applySkin(initialSkin(), { save: false });
 
   bindEvents();
 

@@ -5,6 +5,7 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
 - **실시간 동기화**: Firebase Realtime Database (REST + SSE 스트림)
 - **잠금**: 간단한 **패스코드 1개** 잠금 화면 (브라우저에서 SHA-256 해시로 검증)
+- **배경 스킨 4종**: 라벤더 미스트(기본) · 피치 블라썸 · 모닝 세이지 · 미드나잇 — 상단 칩으로 원터치 전환, `localStorage`에 기억(잠금 화면에도 적용)
 - **설치**: 모바일·PC 브라우저에서 홈 화면에 추가(PWA) 지원
 
 ## 주요 기능
@@ -13,7 +14,8 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | --- | --- |
 | **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루시아(뮤즈)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인) |
 | **사내 채팅방** | Kelly와 세 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 1초 안에 동기화. 메시지 안의 `http(s)://` URL은 새 창 링크로 열림 |
-| **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 담당자 지정, 상태 이동, 삭제. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
+| **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
+| **오늘의 현황** | 상단 요약 칩으로 `진행 중 N` · `완료 N` · `대화 N`을 한눈에 표시 |
 | **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
@@ -79,7 +81,7 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 데이터 | 정확한 JSON 경로 | 필드 | 쓰는 곳 |
 | --- | --- | --- | --- |
 | 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
-| 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
+| 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
 | 멤버 상태 | `/studio/members/{bibi\|claude\|lucia}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 실시간 표시(읽기) |
 
 ```
@@ -93,6 +95,7 @@ studio/
 │   ├── assignee: "kelly" | "bibi" | "claude" | "lucia"
 │   ├── status: "todo" | "doing" | "done"
 │   ├── createdAt: number (ms)
+│   ├── category?: "eye" | "ig" | "studio" | "life"
 │   ├── detail?: string
 │   └── links?: [{ label: string, url: "https://..." }]
 └── members/{id}
@@ -105,6 +108,7 @@ studio/
 - `ts`/`createdAt`이 없으면 0으로 정렬되고 시간은 표시되지 않습니다.
 - 알 수 없는 `sender`/`assignee`도 문자열 그대로 이름으로 표시되며, 알 수 없는 `status`는 `todo`로 취급됩니다.
 - `detail`·`links`는 선택 필드입니다. `links`는 `http://` 또는 `https://` URL만 표시하고, 그 밖의 스킴은 무시합니다. 채팅 메시지 안의 URL도 `http(s)://`만 링크로 만들고, 모든 텍스트는 `textContent`·텍스트 노드로만 그립니다.
+- `category`는 선택 필드입니다. 없으면 카드 배지가 제목의 `[EYE-001]`·`[IG-001]`·`스튜디오`/`오피스` 표시로 자동 추론되고, 그 밖에는 `life`(일상 · 기타)로 표시됩니다. 알 수 없는 값도 같은 방식으로 추론합니다.
 
 ### 초기 데이터 시드 예시
 
@@ -131,7 +135,7 @@ studio/
 - 이 저장소는 **Public**입니다. 코드에는 개인정보, 이메일, 기존 시트·드라이브 ID, API 키, Firebase DB 주소, 패스코드 원문을 넣지 않았습니다.
 - 패스코드는 원문이 아니라 `SHA-256(salt + 패스코드)` 해시값으로만 코드에 들어 있고, 입력값도 해시로 바꿔 비교한 뒤 버립니다.
 - Firebase 설정·잠금 해제 상태·Claude API 키는 **오직 사용자의 브라우저 `localStorage`** 에만 저장되며 코드·저장소·서버로 전송되지 않습니다.
-  - 저장 키: `kellyStudio.firebaseUrl`, `kellyStudio.unlockedHash`, `kellyStudio.claudeKey`
+  - 저장 키: `kellyStudio.firebaseUrl`, `kellyStudio.unlockedHash`, `kellyStudio.claudeKey`, `kellyStudio.skin`(배경 스킨 선택)
   - **연결 해제**를 누르면 Firebase 주소가, **잠금**을 누르면 잠금 해제 표시가, Claude 키는 **삭제**를 누르면 지워집니다.
 - 로그인 토큰이나 외부 SDK를 쓰지 않습니다. DB 요청은 `?auth=` 없는 공개 REST/SSE 요청입니다.
 - 잠금을 풀기 전에는 DB로 요청을 보내지 않습니다.
@@ -141,7 +145,7 @@ studio/
 
 ```
 index.html                 화면 구조 · 탭 · 잠금 화면 · 템플릿
-styles.css                 라벤더·화이트 테마, 반응형, PWA 스타일
+styles.css                 스킨 4종(라벤더·피치·세이지·미드나잇) 글래스모피즘 테마, 반응형, PWA 스타일
 app.js                     UI 렌더링 · localStorage · 패스코드 잠금 · REST/SSE 동기화
 manifest.json              PWA 매니페스트 (홈 화면 추가)
 sw.js                      서비스 워커 (오프라인 앱 셸)

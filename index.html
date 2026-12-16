@@ -1,12 +1,23 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-skin="lavender">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Kelly 스튜디오</title>
   <meta name="description" content="Kelly의 1인 AI 오피스 — 피클, 클로드, 루시아와 함께하는 실시간 협업 공간">
-  <meta name="theme-color" content="#8a78d6">
+  <meta id="themeColor" name="theme-color" content="#f5f1fc">
   <meta name="color-scheme" content="light">
+  <!-- 저장된 배경 스킨을 첫 페인트 전에 적용해 깜박임을 막는다 -->
+  <script>
+    (function () {
+      try {
+        var skin = localStorage.getItem('kellyStudio.skin');
+        if (skin === 'peach' || skin === 'sage' || skin === 'midnight' || skin === 'lavender') {
+          document.documentElement.setAttribute('data-skin', skin);
+        }
+      } catch (err) { /* 저장소를 못 쓰면 기본 스킨 */ }
+    })();
+  </script>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -38,6 +49,18 @@
         <button id="lockBtn" class="btn btn--ghost btn--sm" type="button" hidden>잠금</button>
       </div>
     </div>
+    <div class="skinbar">
+      <span class="skinbar__label">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M3.5 12h17"/></svg>
+        배경<span class="skinbar__label-text"> 스킨</span>
+      </span>
+      <div id="skinList" class="skinbar__list" role="group" aria-label="배경 스킨 선택">
+        <button type="button" class="skinchip" data-skin-chip="lavender" aria-pressed="true"><span class="skinchip__dot" aria-hidden="true"></span><span>라벤더</span></button>
+        <button type="button" class="skinchip" data-skin-chip="peach" aria-pressed="false"><span class="skinchip__dot" aria-hidden="true"></span><span>피치</span></button>
+        <button type="button" class="skinchip" data-skin-chip="sage" aria-pressed="false"><span class="skinchip__dot" aria-hidden="true"></span><span>세이지</span></button>
+        <button type="button" class="skinchip" data-skin-chip="midnight" aria-pressed="false"><span class="skinchip__dot" aria-hidden="true"></span><span>미드나잇</span></button>
+      </div>
+    </div>
   </header>
 
   <!-- 패스코드 잠금 화면: 잠겨 있으면 본문(#appShell)을 숨기고 패스코드 입력칸 하나만 보여 준다 -->
@@ -62,6 +85,15 @@
   </section>
 
   <main class="shell" id="appShell">
+    <section class="summary" aria-label="오늘의 현황">
+      <span class="summary__label">오늘의 현황</span>
+      <div class="summary__chips">
+        <span class="stat stat--doing"><span id="statDoing" class="stat__num">0</span><span class="stat__label">진행 중</span></span>
+        <span class="stat stat--done"><span id="statDone" class="stat__num">0</span><span class="stat__label">완료</span></span>
+        <span class="stat stat--chat"><span id="statChat" class="stat__num">0</span><span class="stat__label">대화</span></span>
+      </div>
+    </section>
+
     <section class="team" aria-labelledby="teamTitle">
       <div class="section-head">
         <h2 id="teamTitle">우리 팀</h2>
@@ -129,11 +161,19 @@
           <option value="claude">클로드 · Claude</option>
           <option value="lucia">루시아 · 뮤즈</option>
         </select>
+        <label class="sr-only" for="todoCategory">카테고리</label>
+        <select id="todoCategory" class="select todo-form__cat">
+          <option value="life">📝 일상 · 기타</option>
+          <option value="eye">👓 안경테 · EYE-001</option>
+          <option value="ig">📱 인스타 · IG-001</option>
+          <option value="studio">🏢 스튜디오 · 운영</option>
+        </select>
         <button id="todoAddBtn" class="btn btn--primary" type="submit">추가</button>
         <label class="sr-only" for="todoDetail">세부내역 (선택)</label>
         <textarea id="todoDetail" class="input todo-form__detail" rows="2" maxlength="1000" placeholder="세부내역 (선택 · 여러 줄 입력 가능)"></textarea>
       </form>
       <p id="todoHint" class="hint hint--todo" hidden>데모 모드에서는 보기만 돼요. <button type="button" class="link-btn" data-goto="settings">연동 설정</button>에서 Firebase를 연결하면 할일을 추가하고 실시간으로 공유할 수 있어요.</p>
+      <div id="todoFilters" class="filters" role="group" aria-label="카테고리 필터"></div>
       <div id="todoBoard" class="board" aria-live="polite"></div>
     </section>
 
@@ -306,6 +346,7 @@
 
   <template id="tpl-todo">
     <article class="todo">
+      <span class="todo__badge"></span>
       <h4 class="todo__title"></h4>
       <button type="button" class="todo__toggle" aria-expanded="false" hidden>
         <span class="todo__toggleText">세부내역 보기</span>
