@@ -1239,9 +1239,7 @@ function beginSession() {
     loaded = { messages: false, todos: false, members: false };
   }
 
-  if (state.activeTab === 'settings') {
-    // 그대로 둔다.
-  }
+  if (state.activeTab === 'locked') state.activeTab = 'chat';
   updateModeUi();
   renderAll();
   connectRealtime();
