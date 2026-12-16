@@ -2184,6 +2184,10 @@ textarea:focus-visible {
     width: 100%;
   }
 
+  .todo-form #todoAddBtn {
+    grid-column: 1 / -1;
+  }
+
   .board {
     grid-template-columns: 1fr;
   }
