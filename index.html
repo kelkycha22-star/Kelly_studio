@@ -31,47 +31,33 @@
       </div>
       <div class="topbar__right">
         <span id="todayLabel" class="today"></span>
-        <span id="authEmail" class="auth-email" hidden></span>
         <div id="connPill" class="pill pill--demo" title="연결 상태">
           <span class="dot" aria-hidden="true"></span>
           <span id="connPillText">데모 모드</span>
         </div>
-        <button id="logoutBtn" class="btn btn--ghost btn--sm" type="button" hidden>로그아웃</button>
+        <button id="lockBtn" class="btn btn--ghost btn--sm" type="button" hidden>잠금</button>
       </div>
     </div>
   </header>
 
-  <!-- 로그인 잠금 화면: Firebase DB 주소 + Web API Key가 있으면 로그인 전까지 내용을 숨긴다 -->
+  <!-- 패스코드 잠금 화면: 잠겨 있으면 본문(#appShell)을 숨기고 패스코드 입력칸 하나만 보여 준다 -->
   <section id="lockScreen" class="lock" hidden aria-labelledby="lockTitle">
     <div class="lock__card card">
       <div class="lock__icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.4"/><path d="M8 10V8a4 4 0 0 1 8 0v2"/><path d="M12 14v2.4"/></svg>
       </div>
-      <h2 id="lockTitle" class="lock__title">로그인이 필요해요</h2>
-      <p class="lock__desc">Kelly 스튜디오의 채팅과 할일은 잠겨 있어요. 이메일과 비밀번호로 로그인하면 바로 이어서 볼 수 있어요.</p>
-      <form id="loginForm" class="field-stack" autocomplete="on" novalidate>
-        <label class="field-label" for="loginEmail">이메일</label>
-        <input id="loginEmail" class="input" type="email" inputmode="email" autocomplete="username" spellcheck="false" autocapitalize="none" placeholder="이메일 주소">
-        <label class="field-label" for="loginPassword">비밀번호</label>
+      <h2 id="lockTitle" class="lock__title">잠금 해제</h2>
+      <p class="lock__desc">Kelly 스튜디오는 패스코드로 잠겨 있어요. 패스코드를 입력하면 채팅과 할일이 열려요.</p>
+      <form id="unlockForm" class="field-stack" autocomplete="off" novalidate>
+        <label class="field-label" for="passcodeInput">패스코드</label>
         <div class="input-group">
-          <input id="loginPassword" class="input input--secret" type="password" autocomplete="current-password" placeholder="비밀번호">
-          <button id="loginPwToggle" class="btn btn--ghost btn--sm" type="button" aria-pressed="false">보기</button>
+          <input id="passcodeInput" class="input input--secret" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="패스코드">
+          <button id="passcodeToggle" class="btn btn--ghost btn--sm" type="button" aria-pressed="false">보기</button>
         </div>
-        <p id="loginMsg" class="field-msg" role="alert" aria-live="polite"></p>
-        <button id="loginBtn" class="btn btn--primary btn--block" type="submit">로그인</button>
+        <p id="unlockMsg" class="field-msg" role="alert" aria-live="polite"></p>
+        <button id="unlockBtn" class="btn btn--primary btn--block" type="submit">열기</button>
       </form>
-      <p class="lock__note">로그인 정보는 이 브라우저에만 저장돼요. 잠그고 싶을 때는 언제든 <strong>로그아웃</strong>을 누르면 돼요.</p>
-      <details class="lock__help">
-        <summary>계정이 없거나 로그인이 안 될 때</summary>
-        <ul class="lock__list">
-          <li>Firebase 콘솔 → <strong>Authentication</strong> → <strong>Sign-in method</strong>에서 <strong>Email/Password</strong>가 사용 설정되어 있어야 해요.</li>
-          <li>계정은 콘솔 → <strong>Authentication</strong> → <strong>Users</strong> → <strong>사용자 추가</strong>에서 만들 수 있어요.</li>
-          <li>Web API Key가 바뀌었다면 아래 버튼으로 설정을 지우고 다시 넣어 주세요.</li>
-        </ul>
-      </details>
-      <div class="lock__foot">
-        <button id="lockResetBtn" class="link-btn" type="button">이 브라우저의 연결 설정 지우기</button>
-      </div>
+      <p class="lock__note">한 번 열면 이 브라우저에서는 기억해요. 잠그고 싶을 때는 <strong>잠금</strong>을 누르면 돼요.</p>
     </div>
   </section>
 
@@ -162,17 +148,11 @@
             </h2>
             <span id="fbBadge" class="mini-badge">데모 모드</span>
           </div>
-          <p class="card-desc">Firebase 실시간 DB 주소를 저장하면 채팅방과 할일 보드가 1초 안에 자동으로 동기화돼요. Web API Key를 함께 저장하면 이 페이지는 로그인해야 열려요.</p>
+          <p class="card-desc">Firebase 실시간 DB 주소를 저장하면 채팅방과 할일 보드가 1초 안에 자동으로 동기화돼요.</p>
           <form id="fbForm" class="field-stack" novalidate>
             <label class="field-label" for="fbUrlInput">Realtime Database URL</label>
             <input id="fbUrlInput" class="input input--url" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://your-project-default-rtdb.firebaseio.com/">
             <p id="fbUrlMsg" class="field-msg" aria-live="polite"></p>
-            <label class="field-label" for="fbKeyInput">Firebase Web API Key <span class="optional">로그인 잠금</span></label>
-            <div class="input-group">
-              <input id="fbKeyInput" class="input input--secret" type="password" spellcheck="false" autocomplete="off" placeholder="AIza... (로그인 잠금에 필요)">
-              <button id="fbKeyToggle" class="btn btn--ghost btn--sm" type="button" aria-pressed="false">보기</button>
-            </div>
-            <p id="fbKeyMsg" class="field-msg field-msg--muted" aria-live="polite"></p>
             <div class="btn-row">
               <button id="fbConnectBtn" class="btn btn--primary" type="submit">저장하고 연결</button>
               <button id="fbDisconnectBtn" class="btn btn--ghost" type="button" hidden>연결 해제</button>
@@ -182,28 +162,28 @@
             <span id="fbStatusDot" class="dot" aria-hidden="true"></span>
             <span id="fbStatus">아직 연동되지 않았어요. 아래 가이드를 보고 Firebase DB 주소를 입력해 주세요.</span>
           </div>
-          <p class="note-line">주소와 API 키는 이 브라우저의 <code>localStorage</code>에만 저장되고 저장소 코드에는 들어가지 않아요.</p>
+          <p class="note-line">주소는 이 브라우저의 <code>localStorage</code>에만 저장되고 저장소 코드에는 들어가지 않아요.</p>
         </section>
 
-        <section class="card setting-card" aria-labelledby="authCardTitle">
+        <section class="card setting-card" aria-labelledby="lockCardTitle">
           <div class="card-head">
-            <h2 id="authCardTitle" class="card-title">
+            <h2 id="lockCardTitle" class="card-title">
               <span class="card-icon card-icon--mint" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.4"/><path d="M8 10V8a4 4 0 0 1 8 0v2"/><path d="M12 14v2.4"/></svg>
               </span>
-              로그인 잠금
+              패스코드 잠금
             </h2>
-            <span id="authBadge" class="mini-badge">로그아웃됨</span>
+            <span id="lockBadge" class="mini-badge">잠김</span>
           </div>
-          <p class="card-desc">Firebase DB 주소와 Web API Key가 저장되어 있으면 이 페이지는 이메일·비밀번호 로그인을 거쳐야 열려요. 로그인한 브라우저에서만 채팅과 할일을 읽고 쓸 수 있어요.</p>
-          <div class="conn-status" id="authStatusRow">
+          <p class="card-desc">이 페이지는 패스코드 하나로 잠겨 있어요. 패스코드를 입력해 잠금을 풀면 채팅과 할일이 열려요. 데모 모드와 Firebase 연결 모드 모두 이 잠금을 거쳐요.</p>
+          <div class="conn-status" id="lockStatusRow">
             <span class="dot" aria-hidden="true"></span>
-            <span id="authStatus">아직 로그인하지 않았어요.</span>
+            <span id="lockStatus">잠겨 있어요. 패스코드를 입력하면 채팅과 할일이 열려요.</span>
           </div>
           <div class="btn-row">
-            <button id="authLogoutBtn" class="btn btn--ghost" type="button" hidden>로그아웃</button>
+            <button id="lockNowBtn" class="btn btn--ghost" type="button">잠금</button>
           </div>
-          <p class="note-line">로그인 토큰(idToken·refreshToken)은 이 브라우저의 <code>localStorage</code>에만 저장되고 만료 전에 자동으로 갱신돼요.</p>
+          <p class="note-line">패스코드 원문은 저장하지 않고, 잠금 해제 여부만 이 브라우저의 <code>localStorage</code>에 저장돼요. 브라우저 사이트 데이터를 지우면 다시 잠겨요.</p>
         </section>
 
         <section class="card setting-card" aria-labelledby="keyCardTitle">
@@ -249,9 +229,7 @@
             <li>왼쪽 메뉴 <strong>빌드 → Realtime Database</strong>에서 <strong>데이터베이스 만들기</strong>를 선택해요. 위치는 가까운 곳(예: asia-southeast1)을 골라요.</li>
             <li><strong>데이터</strong> 탭 맨 위에 보이는 주소를 복사해요.<br><code class="inline-code">https://내-프로젝트-default-rtdb.firebaseio.com/</code></li>
             <li><strong>규칙(Rules)</strong> 탭에 오른쪽 규칙을 붙여넣고 <strong>게시</strong>를 눌러요.</li>
-            <li><strong>Authentication → Users</strong>에서 이메일/비밀번호 계정을 하나 만들어요(로그인 잠금에 쓸 계정).</li>
-            <li>왼쪽 위 톱니바퀴 <strong>프로젝트 설정 → 일반</strong>에서 <strong>웹 API 키</strong>를 복사해요.</li>
-            <li>이 페이지의 <strong>Realtime Database URL</strong>·<strong>Firebase Web API Key</strong> 칸에 붙여넣고 <strong>저장하고 연결</strong>을 눌러요. 그러면 로그인 화면이 떠요.</li>
+            <li>이 페이지의 <strong>Realtime Database URL</strong> 칸에 주소를 붙여넣고 <strong>저장하고 연결</strong>을 눌러요.</li>
           </ol>
           <div class="rules-box">
             <div class="rules-head">
@@ -261,12 +239,12 @@
             <pre class="code-block"><code id="rulesCode">{
   "rules": {
     "studio": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      ".read": true,
+      ".write": true
     }
   }
 }</code></pre>
-            <p class="rules-note">로그인한 사용자에게만 <code>studio</code> 경로를 여는 규칙이에요. 이제 페이지도 로그인 후에만 DB에 접근하므로 이 규칙으로 채팅·할일이 그대로 동작해요. 테스트 모드(<code>true</code>)로 두면 주소를 아는 사람이 로그인 없이 DB를 직접 읽을 수 있으니, 잠금을 실제로 걸려면 이 규칙을 게시해 주세요.</p>
+            <p class="rules-note">루시아(뮤즈) 연동 때문에 <code>studio</code> 경로는 공개 읽기·쓰기로 열어 둬요. 페이지 잠금은 화면을 가리는 패스코드 잠금이라, DB 주소를 아는 사람은 DB에 직접 접근할 수 있어요. 주소는 공유하지 말아 주세요.</p>
           </div>
         </div>
       </section>
@@ -280,10 +258,11 @@
         </h2>
         <ul class="note-list">
           <li>이 페이지는 Public 저장소의 GitHub Pages로 배포돼요. 코드에는 개인정보·이메일·API 키·시트 ID를 넣지 않았어요.</li>
-          <li>Firebase DB 주소·Web API Key·로그인 토큰과 Claude API 키는 오직 이 브라우저의 <code>localStorage</code>에만 저장돼요. 다른 기기에서는 다시 입력하고 다시 로그인해 주세요.</li>
-          <li>Firebase DB 주소와 Web API Key가 저장되어 있으면 로그인 전에는 채팅·할일을 화면에 그리지도, DB에 요청하지도 않아요. 로그아웃하면 다시 잠겨요.</li>
-          <li>채팅과 할일은 Firebase에 저장되고, 위 규칙(로그인 필요)에서는 로그인한 계정만 읽고 쓸 수 있어요. 규칙을 테스트 모드(<code>true</code>)로 두면 주소를 아는 사람이 로그인 없이 볼 수 있으니 잠금과 함께 규칙도 꼭 함께 걸어 주세요.</li>
-          <li>브라우저 저장 데이터를 지우거나 이 앱의 사이트 데이터를 삭제하면 저장된 주소와 키도 함께 지워져요.</li>
+          <li>패스코드는 원문이 아니라 SHA-256 해시값으로만 저장되어 있고, 입력한 패스코드도 해시로 바꿔 비교한 뒤 버려요.</li>
+          <li>Firebase DB 주소와 Claude API 키는 오직 이 브라우저의 <code>localStorage</code>에만 저장돼요. 다른 기기에서는 다시 입력해 주세요.</li>
+          <li>잠금을 풀기 전에는 채팅·할일을 화면에 그리지도, DB에 요청하지도 않아요. 상단 헤더나 연동 설정의 <strong>잠금</strong> 버튼을 누르면 즉시 다시 잠겨요.</li>
+          <li>패스코드 잠금은 화면 잠금이에요. 루시아 연동을 위해 Firebase <code>studio</code> 경로는 공개 읽기·쓰기로 열려 있어, DB 주소를 아는 사람은 직접 읽고 쓸 수 있어요.</li>
+          <li>브라우저 저장 데이터를 지우거나 이 앱의 사이트 데이터를 삭제하면 저장된 주소·키와 잠금 해제 상태도 함께 지워져요.</li>
         </ul>
       </section>
     </section>
