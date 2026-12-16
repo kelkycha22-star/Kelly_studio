@@ -1340,14 +1340,10 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
   margin: 0 0 12px;
   padding: 2px 2px 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
 }
-
-.filters::-webkit-scrollbar { display: none; }
 
 .filter {
   display: inline-flex;
