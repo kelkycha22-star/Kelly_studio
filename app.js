@@ -161,6 +161,9 @@ let todos = [];
 let memberData = {};
 let loaded = { messages: false, todos: false, members: false };
 
+// 채팅 전송이 끝나기 전에 같은 폼이 다시 제출되는 것을 막는 가드(중복 전송 방지).
+let isSendingChat = false;
+
 const rt = {
   gen: 0,
   streams: [],
@@ -1758,24 +1761,49 @@ function bindEvents() {
   if (chatForm) {
     chatForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      // 전송 중에는 같은 폼의 재제출(연타·Enter 연타)을 조용히 무시한다.
+      if (isSendingChat) return;
       if (!canWrite()) return;
       const input = $('#chatInput');
       const senderEl = $('#chatSender');
+      const sendBtn = $('#chatSend');
       const text = input.value.trim();
       if (!text) {
         input.focus();
         return;
       }
       const sender = Object.prototype.hasOwnProperty.call(PEOPLE, senderEl.value) ? senderEl.value : 'kelly';
+
+      isSendingChat = true;
+      if (sendBtn) {
+        if (sendBtn.dataset.idleLabel === undefined) sendBtn.dataset.idleLabel = sendBtn.textContent || '보내기';
+        sendBtn.disabled = true;
+        sendBtn.textContent = '전송 중...';
+        sendBtn.setAttribute('aria-busy', 'true');
+      }
+
+      let sent = false;
       try {
         await dbFetch(`${DB_ROOT}/messages`, {
           method: 'POST',
           body: { sender, text: text.slice(0, 500), ts: Date.now() },
         });
-        input.value = '';
+        sent = true;
+        // 성공하면 입력창을 바로 비워 '보내졌다'는 것이 눈에 보이게 한다.
+        // 전송 중에 사용자가 새로 입력한 내용은 지우지 않는다.
+        if (input.value.trim() === text) input.value = '';
         input.focus();
       } catch (err) {
         handleWriteError(err, '메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+      } finally {
+        // 실패했으면 보내려던 내용을 되돌려 두어 바로 다시 보낼 수 있게 한다.
+        if (!sent && input && !input.value.trim()) input.value = text;
+        isSendingChat = false;
+        if (sendBtn) {
+          sendBtn.textContent = sendBtn.dataset.idleLabel || '보내기';
+          sendBtn.disabled = !canWriteNow();
+          sendBtn.removeAttribute('aria-busy');
+        }
       }
     });
   }
@@ -1995,6 +2023,13 @@ function bindEvents() {
       }
     });
   }
+}
+
+/** canWrite()의 조용한 판: 토스트·탭 이동 없이 지금 보낼 수 있는 상태인지만 본다. */
+function canWriteNow() {
+  if (state.mode !== 'connected') return false;
+  if (state.conn === 'error' && conn.permError) return false;
+  return true;
 }
 
 function canWrite() {
