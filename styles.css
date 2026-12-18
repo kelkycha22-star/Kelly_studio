@@ -2564,6 +2564,57 @@ textarea:focus-visible {
 .ig-filter--axis2.is-active { background: linear-gradient(135deg, var(--cat-studio), var(--brand-2)); }
 .ig-filter--axis5.is-active { background: linear-gradient(135deg, var(--cat-life), var(--brand-2)); }
 
+/* 상태별 필터 칩 (축 필터 아래) */
+.ig-statusfilters {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.ig-sfilter { padding: 6px 11px; font-size: 0.76rem; }
+.ig-sfilter--all.is-active { background: linear-gradient(135deg, var(--brand), var(--brand-2)); }
+.ig-sfilter--kelly.is-active { background: linear-gradient(135deg, var(--warn), var(--brand-2)); }
+.ig-sfilter--plan.is-active { background: linear-gradient(135deg, #8f88a8, var(--brand-2)); }
+.ig-sfilter--producing.is-active { background: linear-gradient(135deg, var(--bad), var(--brand-2)); }
+.ig-sfilter--review.is-active { background: linear-gradient(135deg, var(--warn), var(--brand-2)); }
+.ig-sfilter--ready.is-active { background: linear-gradient(135deg, var(--brand), var(--brand-2)); }
+.ig-sfilter--published.is-active { background: linear-gradient(135deg, var(--good), var(--brand-2)); }
+
+/* ⚠️ 지난 일정 미완료 (오늘보다 과거인데 발행완료가 아닌 날) */
+.ig-cell.has-overdue { border-color: var(--bad-line); }
+.ig-cell__warn {
+  flex: none;
+  margin-left: auto;
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--bad-line);
+  background: var(--bad-soft);
+  color: var(--bad-ink);
+  font-size: 0.6rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.ig-badge--overdue { color: var(--bad-ink); background: var(--bad-soft); border-color: var(--bad); font-weight: 800; }
+
+/* 수정 폼 날짜 옆 빠른 날짜 이동 칩 */
+.ig-datequick { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; }
+.ig-datequick__btn {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--brand-line);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font: inherit;
+  font-size: 0.66rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ig-datequick__btn:hover { filter: brightness(0.97); }
+
 .ig-cal-wrap {
   padding: 10px 12px 14px;
   margin-bottom: 12px;
@@ -3017,6 +3068,8 @@ textarea:focus-visible {
   .ig-chip--axis5 { background: var(--cat-life); }
   .ig-chip.is-active { box-shadow: 0 0 0 2px var(--brand); }
   .ig-chip.is-conflict { box-shadow: 0 0 0 2px var(--bad); }
+  .ig-sfilter { padding: 5px 9px; font-size: 0.72rem; }
+  .ig-statusfilters { gap: 4px; }
   .ig-edit__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ig-detail { padding: 14px 13px; }
   .ig-comment-form { grid-template-columns: minmax(0, 1fr) auto; }

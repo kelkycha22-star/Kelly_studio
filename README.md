@@ -85,7 +85,7 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 지난 대화 보관함 | `/studio/messages_archive/{pushId}` | `/studio/messages`와 같은 필드(`sender`, `text`, `ts`) | 앱에서는 읽기 전용(📦 지난 대화 보기 클릭 시 REST 1회 조회). 하루 정리 스케줄이 60건 초과분을 옮겨 둡니다 |
 | 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
 | 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 실시간 표시(읽기) |
-| 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
+| 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
 | 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
 
@@ -126,6 +126,10 @@ studio/
 
 - 축(`axis`): `1` = ① 폰·AI 설정+고정비, `2` = ② 생활밀착 돈 정보, `5` = ⑤ 3040 공감 텍스트. 포맷(`format`): `reel`(릴스) · `card`(카드뉴스) · `text`(텍스트 슬라이드/스레드·X).
 - 상태(`status`): `plan`(기획) · `producing`(제작중) · `review`(검수중) · `ready`(업로드대기) · `published`(발행완료).
+- **상태별 필터 칩**: 축 필터 아래에 `전체` · `🙋 Kelly 확인 대기`(`review`·`ready` = Kelly 확인·승인만 남은 항목) · `📝 기획` · `✏️ 제작중` · `🔍 검수중` · `🎬 업로드대기` · `✅ 발행완료` 칩이 있습니다. 축 필터와 함께 적용되며 칩의 숫자는 현재 축 필터 안의 건수입니다.
+- **⚠️ 지난 일정 미완료**: 오늘 날짜(`YYYY-MM-DD`)보다 과거인데 `status`가 `published`가 아니면 달력 날짜 칸에 ⚠ 배지, 목록·상세 카드에 `⚠️ 지난 일정 미완료` 배지가 붙습니다.
+- **담당·검수자·성과 기록**: 모든 일정에 `owner`(담당자) · `reviewer`(검수자) · `metrics`(발행 후 성과 — 조회·저장·공유 메모) 필드가 있습니다. 상세 보기에 표시되고, 수정·추가 폼에서 누구나 고칠 수 있으며 바뀌면 `history`에 자동 기록됩니다.
+- **📅 날짜 옮기기**: 상세의 `📅 날짜 옮기기` 버튼을 누르면 수정 폼이 열리고 날짜 입력으로 초점이 이동합니다. 날짜 옆 `+1일 · +2일 · +3일 · +1주` 버튼으로 빠르게 옮긴 뒤 저장하면 `history`에 `날짜: … → …` 로그가 남습니다(모바일에서 드래그 앤 드롭 대신 사용).
 - 팀원(Kelly · 피클 · 클로드 · 루시아 · 제미나이) 누구나 일정을 수정할 수 있고, 저장할 때마다 변경 항목 요약(`상태: 기획 → 제작중`, `제목: "…" → "…"` 등)과 수정 사유(`reason`)가 `history`에 자동으로 추가됩니다. `updatedBy`·`updatedAt`도 함께 갱신됩니다.
 - **충돌 감지**: 편집을 시작할 때의 `updatedAt`을 `expectedUpdatedAt`으로 두고, 저장 직전에 Firebase의 현재 `updatedAt`과 비교합니다. 다르면 덮어쓰기 전에 경고를 띄우고, 그래도 덮어쓰면 `conflict: true`와 함께 `history`에 `[충돌 후 덮어쓰기]` 기록이 남습니다. `conflict: true`인 일정은 달력 칩과 상세에 ⚠ 충돌 배지가 표시되어 피클(팀장)이 근거를 대조해 정리합니다.
 
