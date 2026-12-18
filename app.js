@@ -10,6 +10,9 @@
  * - 데이터: Realtime Database REST + SSE 스트림.
  */
 
+// 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
+const APP_VERSION = 'v17';
+
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
 const STORAGE_KEY_UNLOCKED = 'kellyStudio.unlockedHash';
@@ -4100,7 +4103,16 @@ function takeConfigFromQuery() {
   return out;
 }
 
+function applyAppVersion() {
+  const badge = $('#appVersionBadge');
+  if (!badge) return;
+  badge.textContent = APP_VERSION;
+  badge.title = `현재 버전 ${APP_VERSION}`;
+}
+
 async function init() {
+  applyAppVersion();
+
   const todayLabel = $('#todayLabel');
   if (todayLabel) todayLabel.textContent = dayFmt.format(new Date());
 
