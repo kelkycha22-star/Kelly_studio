@@ -2552,22 +2552,54 @@ textarea:focus-visible {
   .stat { padding: 3px 9px; font-size: 0.72rem; }
   .stat__num { font-size: 0.84rem; }
 
+  /* 우리 팀: 모바일에서는 4명 카드가 한 화면에 모두 들어오도록 2열 컴팩트 그리드 */
+  .team { margin-bottom: 12px; }
+  .team .section-head { margin-bottom: 8px; }
+
   .team__grid {
-    grid-template-columns: none;
-    grid-auto-flow: column;
-    grid-auto-columns: min(82%, 320px);
-    overflow-x: auto;
-    scroll-snap-type: x mandatory;
-    padding: 2px 2px 8px;
-    margin: 0 -2px;
-    scrollbar-width: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0;
+    margin: 0;
   }
 
-  .team__grid::-webkit-scrollbar { display: none; }
-
   .member {
-    scroll-snap-align: start;
-    padding: 14px;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 14px;
+  }
+
+  .member:hover { transform: none; }
+
+  .member__avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    font-size: 0.95rem;
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--mc, #8a78d6) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  .member__top { gap: 4px 5px; }
+
+  .member__name { font-size: 0.84rem; }
+
+  .member__role {
+    font-size: 0.6rem;
+    padding: 1px 6px;
+  }
+
+  .member__status {
+    margin-top: 4px;
+    gap: 4px;
+    font-size: 0.7rem;
+  }
+
+  .member__status .dot { width: 6px; height: 6px; }
+
+  .member__note {
+    margin-top: 2px;
+    font-size: 0.68rem;
+    line-height: 1.4;
   }
 
   .tabs {
