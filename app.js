@@ -11,7 +11,7 @@
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v18';
+const APP_VERSION = 'v19';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -2529,6 +2529,8 @@ function renderIgGrid(monthKey) {
   const startDow = new Date(year, monthIndex, 1).getDay();
   const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
   const todayKey = igTodayKey();
+  // v19: 필터 결과 모아 보기 모드에서는 특정 하루를 고른 게 아니므로 선택 네모박스를 찍지 않는다.
+  const inFiltered = state.igFilterMode === 'filtered' && igHasActiveFilter();
 
   const frag = document.createDocumentFragment();
   for (let i = 0; i < totalCells; i += 1) {
@@ -2549,7 +2551,8 @@ function renderIgGrid(monthKey) {
     if (countItems.length) cell.classList.add('has-items');
     const hasOverdue = !out && countItems.some((it) => igIsPastIncomplete(it, todayKey));
     if (hasOverdue) cell.classList.add('has-overdue');
-    const isSelected = !out && dateKey === state.igDay;
+    // 날짜를 직접 눌러 하루 보기('day')일 때만 선택 표시 — 필터 결과 모아 보기('filtered')에서는 첫 날짜에 네모박스를 찍지 않는다.
+    const isSelected = !out && !inFiltered && dateKey === state.igDay;
     if (isSelected) cell.classList.add('is-selected');
     cell.setAttribute('aria-selected', isSelected ? 'true' : 'false');
     if (dateKey === todayKey && !out) cell.setAttribute('aria-current', 'date');
