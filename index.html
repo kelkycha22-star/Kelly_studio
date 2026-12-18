@@ -28,7 +28,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=13">
+  <link rel="stylesheet" href="styles.css?v=14">
 </head>
 <body>
   <header class="topbar">
@@ -219,9 +219,14 @@
         <div id="igGrid" class="ig-grid" role="grid" aria-label="모리나 인스타 발행 달력"></div>
       </div>
 
-      <div id="igList" class="ig-list" aria-label="이번 달 일정 목록"></div>
-
       <section id="igDetail" class="card ig-detail" aria-live="polite" hidden></section>
+
+      <section id="igAdd" class="card ig-detail ig-add" aria-live="polite" hidden></section>
+
+      <div class="ig-list-toggle">
+        <button type="button" id="igMonthListToggle" class="btn btn--ghost btn--sm" aria-expanded="false" aria-controls="igList" hidden>📋 이번 달 전체 목록 보기</button>
+      </div>
+      <div id="igList" class="ig-list" aria-label="이번 달 전체 일정 목록" hidden></div>
     </section>
 
     <!-- 연동 설정 -->
@@ -412,6 +417,6 @@
     </article>
   </template>
 
-  <script type="module" src="app.js?v=13"></script>
+  <script type="module" src="app.js?v=14"></script>
 </body>
 </html>

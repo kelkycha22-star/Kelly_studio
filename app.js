@@ -208,10 +208,12 @@ const state = {
   todoFilter: FILTER_ALL,
   instaMonth: '',      // 'YYYY-MM' (비어 있으면 이번 달)
   instaAxis: FILTER_ALL,
+  igDay: null,         // 달력에서 선택한 날짜(selectedDate, 'YYYY-MM-DD'). 비면 그 달의 기본 날(오늘 → 첫 일정일 → 1일)
   igSelectedId: null,  // 상세를 보고 있는 일정 id
-  igDay: null,         // 날짜 칸을 눌렀을 때 그 날의 일정 목록
   igEditing: false,    // 수정 폼 열림 여부
   igConflict: null,    // 저장 직전 감지된 충돌 정보 { latest }
+  igAdding: false,     // 새 일정 추가 폼 열림 여부
+  igShowMonthList: false, // '이번 달 전체 목록' 토글 열림 여부(기본 숨김)
 };
 
 let messages = [];
@@ -1507,6 +1509,8 @@ function showLockScreen(message = '') {
   state.igDay = null;
   state.igEditing = false;
   state.igConflict = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
   igEditCtx = null;
   statPanelKind = null;
 
@@ -1860,6 +1864,32 @@ function igVisibleItemsForDay(dateKey) {
   return igCalendar.filter((it) => it.date === dateKey && (state.instaAxis === FILTER_ALL || it.axis === state.instaAxis));
 }
 
+/** 달을 바꿀 때 기본으로 선택할 날: 이번 달이면 오늘, 다른 달이면 첫 일정이 있는 날(없으면 1일). */
+function igDefaultDayForMonth(monthKey) {
+  if (monthKey === igMonthKeyOf(new Date())) return igTodayKey();
+  const first = igItemsInMonth(monthKey, FILTER_ALL)
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')))[0];
+  return first ? first.date : `${monthKey}-01`;
+}
+
+function igFullDateLabel(dateKey) {
+  return `${dateKey.slice(0, 4)}년 ${igDateLabel(dateKey)}`;
+}
+
+function igResetDetailState() {
+  state.igEditing = false;
+  state.igConflict = null;
+  igEditCtx = null;
+  igPendingSave = null;
+}
+
+function newIgId(dateKey) {
+  const compact = String(dateKey || '').replace(/-/g, '') || 'ig';
+  const rand = Math.random().toString(36).slice(2, 5);
+  return `${compact}-new-${Date.now().toString(36)}${rand}`;
+}
+
 function igShortText(text, max = 24) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
@@ -1985,9 +2015,10 @@ function renderIgGrid(monthKey) {
     const dayItems = out ? [] : igVisibleItemsForDay(dateKey);
     const allDayItems = out ? [] : igCalendar.filter((it) => it.date === dateKey);
     if (allDayItems.length) cell.classList.add('has-items');
-    if (dateKey === state.igDay || (state.igSelectedId && allDayItems.some((it) => it.id === state.igSelectedId))) {
-      cell.classList.add('is-selected');
-    }
+    const isSelected = !out && dateKey === state.igDay;
+    if (isSelected) cell.classList.add('is-selected');
+    cell.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    if (dateKey === todayKey && !out) cell.setAttribute('aria-current', 'date');
 
     const top = el('div', 'ig-cell__top');
     if (out) {
@@ -1999,6 +2030,7 @@ function renderIgGrid(monthKey) {
       numBtn.dataset.igDay = dateKey;
       numBtn.textContent = String(cellDate.getDate());
       numBtn.setAttribute('aria-label', `${monthIndex + 1}월 ${cellDate.getDate()}일 일정 보기`);
+      numBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
       top.appendChild(numBtn);
     }
     const tag = IG_DAY_TAGS[dateKey];
@@ -2036,22 +2068,41 @@ function renderIgList(visibleItems) {
   list.replaceChildren(frag);
 }
 
+/** 날짜를 눌렀을 때 아래에 보이는 '이번 달 전체 목록'은 기본 숨김 — 작은 토글로만 연다. */
+function renderIgMonthListToggle(visibleItems) {
+  const btn = $('#igMonthListToggle');
+  const list = $('#igList');
+  if (!visibleItems.length) state.igShowMonthList = false;
+  if (btn) {
+    btn.hidden = !visibleItems.length;
+    btn.setAttribute('aria-expanded', state.igShowMonthList ? 'true' : 'false');
+    btn.textContent = state.igShowMonthList
+      ? `📋 이번 달 전체 목록 접기 (${visibleItems.length}건)`
+      : `📋 이번 달 전체 목록 보기 (${visibleItems.length}건)`;
+  }
+  if (list) list.hidden = !state.igShowMonthList;
+}
+
 function buildIgDetailHead(item) {
   const head = el('div', 'ig-detail__head');
   head.id = 'igDetailHead';
   const titleWrap = el('div', 'ig-detail__titlewrap');
   const dateRow = el('div', 'ig-detail__date');
-  dateRow.appendChild(el('span', 'ig-detail__dateText', `${item.date.slice(0, 4)}년 ${igDateLabel(item.date)}`));
+  dateRow.appendChild(el('span', 'ig-detail__dateText', igFullDateLabel(item.date)));
   if (item.time) dateRow.appendChild(el('span', 'ig-detail__time', `⏰ ${item.time} 추천`));
   titleWrap.appendChild(dateRow);
   titleWrap.appendChild(el('h3', 'ig-detail__title', item.title));
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.id = 'igDetailClose';
-  closeBtn.className = 'stat-panel__close ig-detail__close';
-  closeBtn.setAttribute('aria-label', '상세 닫기');
-  closeBtn.textContent = '✕';
-  head.append(titleWrap, closeBtn);
+  head.appendChild(titleWrap);
+  // 같은 날 일정이 여러 건이면 그 날의 목록으로 돌아가는 버튼을 둔다.
+  if (igVisibleItemsForDay(item.date).length > 1) {
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.id = 'igDetailBack';
+    backBtn.className = 'btn btn--soft btn--xs ig-detail__back';
+    backBtn.textContent = `← ${Number(item.date.slice(5, 7))}월 ${Number(item.date.slice(8, 10))}일 목록`;
+    backBtn.setAttribute('aria-label', `${igDateLabel(item.date)} 일정 목록으로 돌아가기`);
+    head.appendChild(backBtn);
+  }
   return head;
 }
 
@@ -2104,6 +2155,13 @@ function renderIgDetailBody(item) {
     editBtn.textContent = '✏️ 수정';
     editBtn.setAttribute('aria-label', '이 일정 수정하기');
     actions.appendChild(editBtn);
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn--ghost btn--sm';
+    addBtn.dataset.igAdd = '1';
+    addBtn.textContent = '➕ 이 날짜에 대안 일정 추가';
+    addBtn.setAttribute('aria-label', '이 날짜에 다른 의견의 일정 추가하기');
+    actions.appendChild(addBtn);
     actions.appendChild(el('span', 'ig-detail__editHint', '팀원 누구나 수정할 수 있고, 수정 이력이 자동으로 남아요.'));
     frag.appendChild(actions);
   }
@@ -2407,21 +2465,12 @@ function buildIgDayView(dateKey, items) {
   const frag = document.createDocumentFragment();
   const head = el('div', 'ig-detail__head');
   const titleWrap = el('div', 'ig-detail__titlewrap');
-  titleWrap.appendChild(el('div', 'ig-detail__date', `${dateKey.slice(0, 4)}년 ${igDateLabel(dateKey)}`));
-  titleWrap.appendChild(el('h3', 'ig-detail__title', items.length ? `이 날의 일정 ${items.length}건` : '이 날의 일정'));
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.id = 'igDetailClose';
-  closeBtn.className = 'stat-panel__close ig-detail__close';
-  closeBtn.setAttribute('aria-label', '상세 닫기');
-  closeBtn.textContent = '✕';
-  head.append(titleWrap, closeBtn);
+  titleWrap.appendChild(el('div', 'ig-detail__date', igFullDateLabel(dateKey)));
+  titleWrap.appendChild(el('h3', 'ig-detail__title', `이 날의 일정 ${items.length}건`));
+  head.appendChild(titleWrap);
   frag.appendChild(head);
+  frag.appendChild(el('p', 'ig-dayview__hint', '아래 일정을 누르면 상세·의견·수정 이력을 볼 수 있어요. 다른 의견이 있으면 새 일정으로 추가할 수 있어요.'));
 
-  if (!items.length) {
-    frag.appendChild(el('p', 'ig-sec__empty', '이 날에는 아직 등록된 일정이 없어요. (다른 축 필터가 켜져 있을 수 있어요)'));
-    return frag;
-  }
   const listWrap = el('div', 'ig-daylist');
   for (const item of items) {
     const axis = IG_AXES[item.axis];
@@ -2442,6 +2491,47 @@ function buildIgDayView(dateKey, items) {
     listWrap.appendChild(btn);
   }
   frag.appendChild(listWrap);
+
+  const actions = el('div', 'ig-dayview__actions');
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn--soft btn--sm';
+  addBtn.dataset.igAdd = '1';
+  addBtn.textContent = '➕ 이 날짜에 일정 추가';
+  addBtn.setAttribute('aria-label', `${igDateLabel(dateKey)}에 새 일정 추가하기`);
+  actions.appendChild(addBtn);
+  frag.appendChild(actions);
+  return frag;
+}
+
+/** 선택한 날짜에 일정이 0건일 때 보여 주는 '일정 없음' 상태 카드. */
+function buildIgEmptyDayView(dateKey, allDayItems) {
+  const frag = document.createDocumentFragment();
+  const wrap = el('div', 'ig-nodata');
+  const icon = el('div', 'ig-nodata__icon', '🗓️');
+  icon.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(icon);
+  wrap.appendChild(el('div', 'ig-nodata__date', igFullDateLabel(dateKey)));
+  wrap.appendChild(el('h3', 'ig-nodata__title', '등록된 일정이 없습니다'));
+  if (allDayItems.length) {
+    wrap.appendChild(el('p', 'ig-nodata__desc', `지금 선택한 축 필터에 맞는 일정은 없고, 다른 축 일정이 ${allDayItems.length}건 있어요.`));
+    const showAllBtn = document.createElement('button');
+    showAllBtn.type = 'button';
+    showAllBtn.className = 'btn btn--ghost btn--sm';
+    showAllBtn.dataset.igAxis = FILTER_ALL;
+    showAllBtn.textContent = '전체 축 보기';
+    wrap.appendChild(showAllBtn);
+  } else {
+    wrap.appendChild(el('p', 'ig-nodata__desc', '아직 잡힌 일정이 없어요. 다른 날짜를 눌러 보거나, 이 날짜에 새 일정을 제안해 보세요.'));
+  }
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn--primary btn--sm ig-nodata__btn';
+  addBtn.dataset.igAdd = '1';
+  addBtn.textContent = '➕ 이 날짜에 일정 추가';
+  addBtn.setAttribute('aria-label', `${igDateLabel(dateKey)}에 새 일정 추가하기`);
+  wrap.appendChild(addBtn);
+  frag.appendChild(wrap);
   return frag;
 }
 
@@ -2449,26 +2539,43 @@ function renderIgDetail() {
   const root = $('#igDetail');
   if (!root) return;
 
-  if (state.igDay) {
-    const items = igVisibleItemsForDay(state.igDay);
-    root.hidden = false;
+  const day = state.igDay;
+  if (!day) {
+    root.hidden = true;
     root.dataset.forId = '';
-    root.replaceChildren(buildIgDayView(state.igDay, items));
+    root.replaceChildren();
     return;
   }
 
-  if (!state.igSelectedId) {
-    root.hidden = true;
+  const items = igVisibleItemsForDay(day);
+  const allDayItems = igCalendar.filter((it) => it.date === day);
+
+  // 고른 일정이 지금 선택한 날짜·축 필터 결과에 없으면 상세 선택만 푼다.
+  if (state.igSelectedId && !items.some((it) => it.id === state.igSelectedId)) {
+    state.igSelectedId = null;
+    igResetDetailState();
+  }
+
+  // 일정 0건 → '일정 없음' 상태 카드
+  if (!items.length) {
+    root.hidden = false;
     root.dataset.forId = '';
-    root.replaceChildren();
+    root.replaceChildren(buildIgEmptyDayView(day, allDayItems));
     return;
   }
-  const item = igItemById(state.igSelectedId);
+
+  // 일정 1건 → 그 일정 상세를 바로 보여 준다.
+  if (items.length === 1 && state.igSelectedId !== items[0].id) {
+    state.igSelectedId = items[0].id;
+    igResetDetailState();
+  }
+
+  // 일정 여러 건 & 고른 일정 없음 → 그 날의 일정 목록만 표시한다.
+  const item = state.igSelectedId ? items.find((it) => it.id === state.igSelectedId) : null;
   if (!item) {
-    state.igSelectedId = null;
-    root.hidden = true;
+    root.hidden = false;
     root.dataset.forId = '';
-    root.replaceChildren();
+    root.replaceChildren(buildIgDayView(day, items));
     return;
   }
   root.hidden = false;
@@ -2518,11 +2625,134 @@ function renderIgDetail() {
   renderIgComments(item);
 }
 
+/** 선택한 날짜에 새 일정을 제안·등록하는 폼. 날짜는 선택한 날(selectedDate)로 미리 채운다. */
+function buildIgAddForm(dateKey) {
+  const wrap = el('div', 'ig-edit ig-add');
+  wrap.id = 'igAddWrap';
+  const form = document.createElement('form');
+  form.id = 'igAddForm';
+  form.className = 'ig-edit__form';
+  form.autocomplete = 'off';
+  form.noValidate = true;
+
+  const head = el('div', 'ig-edit__head');
+  head.appendChild(el('h4', 'ig-edit__title', `➕ 새 일정 추가 — ${igFullDateLabel(dateKey)}`));
+  head.appendChild(el('p', 'ig-edit__hint', '팀원 누구나 다른 의견의 일정을 제안·등록할 수 있어요. 등록하면 달력에 바로 표시되고, 누가·왜 등록했는지 생성 이력이 남아요.'));
+  form.appendChild(head);
+
+  const grid = el('div', 'ig-edit__grid');
+  const authorField = igFormField('작성자', 'igAddAuthor');
+  const authorSel = document.createElement('select');
+  authorSel.id = 'igAddAuthor';
+  authorSel.className = 'select';
+  for (const a of IG_AUTHORS) {
+    const opt = document.createElement('option');
+    opt.value = a.name;
+    opt.textContent = a.name;
+    if (a.name === 'Kelly') opt.selected = true;
+    authorSel.appendChild(opt);
+  }
+  authorField.appendChild(authorSel);
+  grid.appendChild(authorField);
+
+  const statusField = igFormField('상태', 'igAddStatus');
+  statusField.appendChild(buildIgSelect('igAddStatus', IG_STATUSES, IG_STATUS_ORDER, 'plan'));
+  grid.appendChild(statusField);
+
+  const dateField = igFormField('날짜', 'igAddDate');
+  dateField.appendChild(buildIgTextInput('igAddDate', 'date', dateKey));
+  grid.appendChild(dateField);
+
+  const timeField = igFormField('추천 시각 (선택)', 'igAddTime');
+  const timeInput = buildIgTextInput('igAddTime', 'text', '', 5);
+  timeInput.placeholder = '예: 19:30';
+  timeField.appendChild(timeInput);
+  grid.appendChild(timeField);
+
+  const axisField = igFormField('축', 'igAddAxis');
+  const axisDefault = state.instaAxis === FILTER_ALL ? '2' : state.instaAxis;
+  axisField.appendChild(buildIgSelect('igAddAxis', IG_AXES, IG_AXIS_ORDER, axisDefault));
+  grid.appendChild(axisField);
+
+  const formatField = igFormField('포맷', 'igAddFormat');
+  formatField.appendChild(buildIgSelect('igAddFormat', IG_FORMATS, IG_FORMAT_ORDER, 'reel'));
+  grid.appendChild(formatField);
+  form.appendChild(grid);
+
+  const titleField = igFormField('제목', 'igAddTitle');
+  titleField.appendChild(buildIgTextInput('igAddTitle', 'text', '', 200));
+  form.appendChild(titleField);
+
+  const hookField = igFormField('훅 · 핵심 포인트', 'igAddHook');
+  hookField.appendChild(buildIgTextArea('igAddHook', '', 2, 600, '첫 화면에서 던지는 한 줄'));
+  form.appendChild(hookField);
+
+  const wisdomField = igFormField('실전 지혜 (정보 + 판단 기준)', 'igAddWisdom');
+  wisdomField.appendChild(buildIgTextArea('igAddWisdom', '', 2, 600, '시청자가 가져가는 유용팁·판단 기준'));
+  form.appendChild(wisdomField);
+
+  const noteField = igFormField('비고 · 근거 · 주의', 'igAddNote');
+  noteField.appendChild(buildIgTextArea('igAddNote', '', 3, 1500, '출처·팩트체크 메모, 대안 일정 제안 이유 등'));
+  form.appendChild(noteField);
+
+  const reasonField = igFormField('제안 사유', 'igAddReason');
+  const reasonInput = buildIgTextInput('igAddReason', 'text', '', 200);
+  reasonInput.placeholder = '예: 기존 일정과 다른 관점 제안, 주제가 겹치지 않게';
+  reasonField.appendChild(reasonInput);
+  reasonField.appendChild(el('p', 'ig-edit__note', '생성 이력에 함께 기록돼요.'));
+  form.appendChild(reasonField);
+
+  const msg = el('p', 'field-msg');
+  msg.id = 'igAddMsg';
+  msg.setAttribute('aria-live', 'polite');
+  form.appendChild(msg);
+
+  const actions = el('div', 'ig-edit__actions');
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'submit';
+  saveBtn.id = 'igAddSave';
+  saveBtn.className = 'btn btn--primary btn--sm';
+  saveBtn.textContent = '등록';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.id = 'igAddCancel';
+  cancelBtn.className = 'btn btn--ghost btn--sm';
+  cancelBtn.textContent = '취소';
+  actions.append(saveBtn, cancelBtn);
+  form.appendChild(actions);
+
+  wrap.appendChild(form);
+  return wrap;
+}
+
+function renderIgAdd() {
+  const root = $('#igAdd');
+  if (!root) return;
+  if (!state.igAdding || !state.igDay) {
+    root.hidden = true;
+    root.dataset.forDate = '';
+    root.replaceChildren();
+    return;
+  }
+  root.hidden = false;
+  if (root.dataset.forDate !== state.igDay) {
+    root.dataset.forDate = state.igDay;
+    root.replaceChildren(buildIgAddForm(state.igDay));
+  }
+}
+
 function renderInsta() {
   const panel = $('#panel-insta');
   if (!panel) return;
   if (!state.instaMonth) state.instaMonth = igMonthKeyOf(new Date());
   const monthKey = igCurrentMonth();
+  // 선택 날짜(selectedDate)는 그 달 안의 하루로 유지: 없거나 달이 바뀌었으면 기본 날(오늘 → 첫 일정일 → 1일)
+  if (!state.igDay || !state.igDay.startsWith(`${monthKey}-`)) {
+    state.igDay = igDefaultDayForMonth(monthKey);
+    state.igSelectedId = null;
+    state.igAdding = false;
+    igResetDetailState();
+  }
   const label = $('#igMonthLabel');
   if (label) label.textContent = `${monthKey.slice(0, 4)}년 ${Number(monthKey.slice(5, 7))}월`;
   renderIgFilters(monthKey);
@@ -2530,7 +2760,9 @@ function renderInsta() {
   renderIgSummary(monthKey, visible);
   renderIgGrid(monthKey);
   renderIgList(visible);
+  renderIgMonthListToggle(visible);
   renderIgDetail();
+  renderIgAdd();
 }
 
 function scrollIgDetailIntoView() {
@@ -2541,17 +2773,11 @@ function scrollIgDetailIntoView() {
 
 function openIgDay(dateKey) {
   const items = igVisibleItemsForDay(dateKey);
-  if (items.length === 1) {
-    state.igDay = null;
-    state.igSelectedId = items[0].id;
-  } else {
-    state.igDay = dateKey;
-    state.igSelectedId = null;
-  }
-  state.igEditing = false;
-  state.igConflict = null;
-  igEditCtx = null;
-  igPendingSave = null;
+  state.igDay = dateKey;
+  state.igSelectedId = items.length === 1 ? items[0].id : null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
   renderInsta();
   scrollIgDetailIntoView();
 }
@@ -2559,30 +2785,29 @@ function openIgDay(dateKey) {
 function openIgItem(id) {
   const item = igItemById(id);
   if (!item) return;
-  state.igDay = null;
+  state.instaMonth = item.date.slice(0, 7);
+  state.igDay = item.date;
   state.igSelectedId = item.id;
-  state.igEditing = false;
-  state.igConflict = null;
-  igEditCtx = null;
-  igPendingSave = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
   renderInsta();
   scrollIgDetailIntoView();
 }
 
+/** 일정 상세에서 그 날짜 화면(여러 건이면 그 날의 목록)으로 되돌아간다. 일정이 1건인 날은 이미 그 날짜 화면이다. */
 function closeIgDetail() {
-  state.igDay = null;
+  if (!state.igDay) return;
+  if (igVisibleItemsForDay(state.igDay).length === 1) return;
   state.igSelectedId = null;
-  state.igEditing = false;
-  state.igConflict = null;
-  igEditCtx = null;
-  igPendingSave = null;
+  igResetDetailState();
   renderInsta();
 }
 
 function startIgEdit() {
   const item = igItemById(state.igSelectedId);
   if (!item) return;
-  state.igDay = null;
+  state.igAdding = false;
   state.igEditing = true;
   state.igConflict = null;
   igEditCtx = { id: item.id, expectedUpdatedAt: item.updatedAt };
@@ -2603,6 +2828,26 @@ function cancelIgEdit() {
   igPendingSave = null;
   renderInsta();
 }
+
+/** 선택한 날짜에 새 일정(대안·추가)을 등록하는 폼을 연다. */
+function startIgAdd() {
+  if (!state.igDay) return;
+  state.igAdding = true;
+  igResetDetailState();
+  renderInsta();
+  requestAnimationFrame(() => {
+    const wrap = $('#igAdd');
+    if (wrap && !wrap.hidden) wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const title = $('#igAddTitle');
+    if (title) title.focus();
+  });
+}
+
+function cancelIgAdd() {
+  state.igAdding = false;
+  renderInsta();
+}
+
 
 function summarizeIgChanges(before, after) {
   const parts = [];
@@ -2736,6 +2981,10 @@ async function saveIgEdit(id, next, author, reason, summary, conflict) {
   state.igConflict = null;
   igEditCtx = null;
   igPendingSave = null;
+  // 날짜를 바꿔 저장했으면 그 날짜로 따라가 선택을 유지한다.
+  state.instaMonth = next.date.slice(0, 7);
+  state.igDay = next.date;
+  state.igSelectedId = id;
   toast(conflict ? '충돌로 표시하고 저장했어요. 피클(팀장)이 정리할 수 있어요.' : '수정 내용을 저장했어요.');
 
   try {
@@ -2780,12 +3029,108 @@ async function submitIgComment() {
   }
 }
 
+function readIgAddForm() {
+  const val = (id) => { const n = document.getElementById(id); return n ? String(n.value || '').trim() : ''; };
+  const rawTime = val('igAddTime');
+  const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+  const next = {
+    date: val('igAddDate'),
+    time: timeMatch ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}` : rawTime,
+    title: val('igAddTitle').slice(0, 200),
+    axis: val('igAddAxis') || '2',
+    format: val('igAddFormat') || 'reel',
+    status: val('igAddStatus') || 'plan',
+    hook: val('igAddHook').slice(0, 600),
+    wisdom: val('igAddWisdom').slice(0, 600),
+    note: val('igAddNote').slice(0, 1500),
+  };
+  if (!Object.prototype.hasOwnProperty.call(IG_AXES, next.axis)) next.axis = '2';
+  if (!Object.prototype.hasOwnProperty.call(IG_FORMATS, next.format)) next.format = 'reel';
+  if (!Object.prototype.hasOwnProperty.call(IG_STATUSES, next.status)) next.status = 'plan';
+  return { next, author: normalizeIgAuthor(val('igAddAuthor') || 'Kelly'), reason: val('igAddReason').slice(0, 200) };
+}
+
+function igAddFail(text) {
+  const msg = $('#igAddMsg');
+  if (msg) { msg.textContent = text; msg.className = 'field-msg is-error'; }
+  toast(text);
+}
+
+async function submitIgAdd() {
+  if (!canWrite()) return;
+  if (!state.igDay) return;
+  const msg = $('#igAddMsg');
+  if (msg) { msg.textContent = ''; msg.className = 'field-msg'; }
+  const { next, author, reason } = readIgAddForm();
+  if (!next.title) { igAddFail('제목을 입력해 주세요.'); const t = $('#igAddTitle'); if (t) t.focus(); return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(next.date) || !igParseDateKey(next.date)) { igAddFail('날짜를 올바르게 입력해 주세요.'); return; }
+  if (next.time && !/^\d{2}:\d{2}$/.test(next.time)) { igAddFail('시간을 HH:MM 형식으로 입력해 주세요.'); return; }
+
+  const saveBtn = $('#igAddSave');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '등록 중…'; }
+  const now = Date.now();
+  let id = newIgId(next.date);
+  while (igItemById(id)) id = newIgId(next.date);
+  const body = {
+    id,
+    ...next,
+    conflict: false,
+    createdBy: author,
+    createdAt: now,
+    updatedBy: author,
+    updatedAt: now,
+  };
+  let created = false;
+  try {
+    try {
+      await dbFetch(`${DB_ROOT}/ig_calendar/${encodeURIComponent(id)}`, { method: 'PUT', body });
+      created = true;
+    } catch (err) {
+      handleWriteError(err, '일정을 등록하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+      return;
+    }
+    try {
+      await dbFetch(`${DB_ROOT}/ig_calendar/${encodeURIComponent(id)}/history`, {
+        method: 'POST',
+        body: { author, ts: now, summary: '생성(일정 제안/등록)', reason: reason || '', conflict: false },
+      });
+    } catch (_err) {
+      toast('일정은 등록됐지만 생성 이력을 남기지 못했어요. 새로고침 후 수정 이력에서 다시 확인해 주세요.');
+    }
+
+    state.igAdding = false;
+    state.instaMonth = next.date.slice(0, 7);
+    state.igDay = next.date;
+    state.igSelectedId = id;
+    state.igShowMonthList = false;
+    igResetDetailState();
+    if (created) toast('이 날짜에 새 일정을 등록했어요.');
+
+    try {
+      const fresh = await dbFetch(`${DB_ROOT}/ig_calendar`);
+      igCalendar = snapshotToIgCalendar(fresh);
+      loaded.ig = true;
+    } catch (_err) { /* SSE로 곧 반영 */ }
+    renderInsta();
+    scrollIgDetailIntoView();
+  } finally {
+    if (saveBtn && saveBtn.isConnected) {
+      saveBtn.disabled = state.mode !== 'connected';
+      saveBtn.textContent = '등록';
+    }
+  }
+}
+
 function shiftIgMonth(delta) {
   const cur = igCurrentMonth();
   const d = igParseDateKey(`${cur}-01`) || new Date();
   const next = new Date(d.getFullYear(), d.getMonth() + delta, 1);
   state.instaMonth = igMonthKeyOf(next);
-  state.igDay = null;
+  state.igDay = igDefaultDayForMonth(state.instaMonth);
+  state.igSelectedId = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
   renderInsta();
 }
 
@@ -3233,11 +3578,7 @@ function bindEvents() {
       if (event.target.closest('#igNext')) { shiftIgMonth(1); return; }
       if (event.target.closest('#igToday')) {
         state.instaMonth = igMonthKeyOf(new Date());
-        state.igDay = null;
-        renderInsta();
-        const todayKey = igTodayKey();
-        const todayItems = igVisibleItemsForDay(todayKey);
-        if (todayItems.length) openIgDay(todayKey);
+        openIgDay(igTodayKey());
         return;
       }
       const axisBtn = event.target.closest('[data-ig-axis]');
@@ -3246,7 +3587,14 @@ function bindEvents() {
         renderInsta();
         return;
       }
-      if (event.target.closest('#igDetailClose')) { closeIgDetail(); return; }
+      if (event.target.closest('#igMonthListToggle')) {
+        state.igShowMonthList = !state.igShowMonthList;
+        renderInsta();
+        return;
+      }
+      if (event.target.closest('[data-ig-add]')) { startIgAdd(); return; }
+      if (event.target.closest('#igAddCancel')) { cancelIgAdd(); return; }
+      if (event.target.closest('#igDetailBack')) { closeIgDetail(); return; }
       if (event.target.closest('#igEditBtn')) { startIgEdit(); return; }
       if (event.target.closest('#igEditCancel')) { cancelIgEdit(); return; }
 
@@ -3292,6 +3640,11 @@ function bindEvents() {
         submitIgEdit();
         return;
       }
+      if (event.target && event.target.id === 'igAddForm') {
+        event.preventDefault();
+        submitIgAdd();
+        return;
+      }
       if (event.target && event.target.id === 'igCommentForm') {
         event.preventDefault();
         submitIgComment();
@@ -3300,8 +3653,10 @@ function bindEvents() {
 
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
-      if (!state.igDay && !state.igSelectedId) return;
+      if (!state.igDay) return;
       if (state.igEditing) return;
+      if (state.igAdding) { cancelIgAdd(); return; }
+      if (!state.igSelectedId) return;
       closeIgDetail();
     });
   }
