@@ -1019,6 +1019,13 @@ textarea:focus-visible {
 
 .banner--warn strong { color: var(--bad-ink); }
 
+.banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* ---------- 탭 ---------- */
 
 .tabs {
@@ -1137,6 +1144,38 @@ textarea:focus-visible {
   flex: 1;
   height: 1px;
   background: var(--line);
+}
+
+/* 📦 지난 대화 보관함 */
+.chat-archive-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--glass);
+}
+
+.chat-archive-bar__info {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.chat-archive-bar[hidden] { display: none; }
+
+.day-divider--archive {
+  color: var(--brand-ink);
+  font-weight: 700;
+}
+
+.archive-empty {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.82rem;
+  padding: 18px 12px;
 }
 
 .msg {
@@ -1467,6 +1506,10 @@ textarea:focus-visible {
   font-size: 0.82rem;
   line-height: 1.5;
   max-width: 320px;
+}
+
+.empty__action {
+  margin-top: 10px;
 }
 
 .spinner {

@@ -20,7 +20,10 @@ const LOCK_SALT = 'kelly-studio-lock-2026';
 const PASSCODE_HASH = '6430de492fbf7a18bf4c5945587f58e35c9d8286e99aef3de16df922943f5afe';
 
 const DB_ROOT = 'studio';
+const ARCHIVE_PATH = `${DB_ROOT}/messages_archive`;
 const CONNECT_TIMEOUT_MS = 12000;
+const READ_TIMEOUT_MS = 15000;   // 읽기(GET) 응답 상한 — 모바일에서 응답이 없으면 끊는다
+const WRITE_TIMEOUT_MS = 12000;  // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 갇히지 않게
 
 
 /* ---------- 사람들 ---------- */
@@ -126,6 +129,7 @@ const IG_DAY_TAGS = {
 const EMPTY_ICONS = {
   chat: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/><path d="M8 11h8M8 15h5"/></svg>',
   board: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/></svg>',
+  archive: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/></svg>',
 };
 
 /* ---------- 작은 도우미 ---------- */
@@ -225,6 +229,11 @@ let igEditCtx = null; // { id, expectedUpdatedAt }
 
 // 채팅 전송이 끝나기 전에 같은 폼이 다시 제출되는 것을 막는 가드(중복 전송 방지).
 let isSendingChat = false;
+
+// 📦 지난 대화 보관함: 평소에는 /studio/messages(최신 50건)만 실시간으로 보고,
+// 보관함(/studio/messages_archive)은 버튼을 눌렀을 때만 REST로 한 번 읽는다.
+let archiveMessages = [];
+const archiveState = { open: false, loaded: false, loading: false, error: '' };
 
 const rt = {
   gen: 0,
@@ -548,7 +557,7 @@ function renderMembers() {
 
 /* ---------- 채팅 ---------- */
 
-function emptyState({ title, desc, icon, loading }) {
+function emptyState({ title, desc, icon, loading, action }) {
   const wrap = el('div', 'empty');
   if (loading) {
     wrap.appendChild(el('div', 'spinner'));
@@ -559,6 +568,14 @@ function emptyState({ title, desc, icon, loading }) {
   }
   wrap.appendChild(el('p', 'empty__title', title));
   if (desc) wrap.appendChild(el('p', 'empty__desc', desc));
+  if (action && action.label) {
+    const btn = el('button', 'btn btn--soft btn--sm empty__action', action.label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      if (typeof action.onClick === 'function') action.onClick();
+    });
+    wrap.appendChild(btn);
+  }
   return wrap;
 }
 
@@ -647,6 +664,99 @@ function scrollChatToBottom() {
   scroller.scrollTop = scroller.scrollHeight;
 }
 
+/* ---------- 📦 지난 대화 보관함 ---------- */
+
+function resetArchiveState() {
+  archiveMessages = [];
+  archiveState.open = false;
+  archiveState.loaded = false;
+  archiveState.loading = false;
+  archiveState.error = '';
+  renderArchiveBar();
+}
+
+function renderArchiveBar() {
+  const btn = $('#archiveToggleBtn');
+  if (!btn) return;
+  btn.textContent = archiveState.open ? '📦 지난 대화 접기' : '📦 지난 대화 보기';
+  btn.setAttribute('aria-expanded', archiveState.open ? 'true' : 'false');
+  const info = $('#archiveInfo');
+  if (info) {
+    info.textContent = archiveState.loaded ? `지난 대화 ${archiveMessages.length}건 보관 중` : '';
+  }
+}
+
+/** 보관함(/studio/messages_archive)을 REST로 한 번 읽어 온다. 실시간 스트림은 열지 않는다. */
+async function loadArchive() {
+  if (state.mode !== 'connected' || archiveState.loading) return;
+  archiveState.loading = true;
+  archiveState.error = '';
+  renderChat();
+  try {
+    const raw = await dbFetch(ARCHIVE_PATH);
+    archiveMessages = snapshotToMessages(raw);
+    archiveState.loaded = true;
+  } catch (err) {
+    if (err && err.kind === 'locked') { lockNow(); return; }
+    archiveState.error = (err && err.message) || '지난 대화를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+    toast(archiveState.error);
+  } finally {
+    archiveState.loading = false;
+    renderChat();
+  }
+}
+
+function scrollToArchiveBoundary() {
+  requestAnimationFrame(() => {
+    const scroller = $('#chatScroll');
+    const mark = $('#chatList .day-divider--archive');
+    if (!scroller || !mark) return;
+    const sRect = scroller.getBoundingClientRect();
+    const mRect = mark.getBoundingClientRect();
+    scroller.scrollTop += mRect.top - sRect.top - 8;
+  });
+}
+
+/** 보관함 열기 — 이미 읽어 둔 게 있으면 다시 요청하지 않고 펼치기만 한다. */
+function requestArchive() {
+  if (state.mode !== 'connected') return;
+  archiveState.open = true;
+  if (archiveState.loaded && !archiveState.error) {
+    renderChat();
+    scrollToArchiveBoundary();
+    return;
+  }
+  loadArchive().then(() => {
+    if (archiveState.open && archiveState.loaded) scrollToArchiveBoundary();
+  });
+}
+
+function toggleArchive() {
+  if (state.mode !== 'connected') return;
+  if (archiveState.open) {
+    archiveState.open = false;
+    renderChat();
+    return;
+  }
+  requestArchive();
+}
+
+function buildMessageFragment(items) {
+  const frag = document.createDocumentFragment();
+  let lastDay = '';
+  for (const msg of items) {
+    const key = dayKeyOf(msg.ts);
+    if (key !== lastDay) {
+      const divider = el('div', 'day-divider');
+      divider.appendChild(el('span', '', dayLabelOf(msg.ts)));
+      frag.appendChild(divider);
+      lastDay = key;
+    }
+    frag.appendChild(buildMessageEl(msg));
+  }
+  return frag;
+}
+
 function renderChat() {
   const list = $('#chatList');
   const scroller = $('#chatScroll');
@@ -656,6 +766,31 @@ function renderChat() {
   const firstRender = !list.dataset.rendered;
 
   list.replaceChildren();
+  renderArchiveBar();
+
+  // 📦 보관함을 열었을 때만 현재 대화 위에 지난 대화를 펼친다.
+  if (archiveState.open && state.mode === 'connected') {
+    if (archiveState.loading && !archiveState.loaded) {
+      list.appendChild(emptyState({ title: '지난 대화를 불러오는 중…', desc: '보관함에서 잠시만 기다려 주세요.', loading: true }));
+    } else if (archiveState.error && !archiveState.loaded) {
+      list.appendChild(emptyState({
+        title: '지난 대화를 불러오지 못했어요',
+        desc: archiveState.error,
+        icon: 'archive',
+        action: { label: '🔄 다시 불러오기', onClick: requestArchive },
+      }));
+    } else if (archiveMessages.length) {
+      list.appendChild(buildMessageFragment(archiveMessages));
+    } else if (archiveState.loaded) {
+      list.appendChild(el('p', 'archive-empty', '보관함에 지난 대화가 아직 없어요.'));
+    }
+    if (archiveState.loaded && archiveMessages.length) {
+      const mark = el('div', 'day-divider day-divider--archive');
+      mark.appendChild(el('span', '', `📦 지난 대화 보관함 · ${archiveMessages.length}건`));
+      list.appendChild(mark);
+    }
+  }
+
   let items;
   if (state.mode === 'demo') {
     items = messages;
@@ -669,6 +804,7 @@ function renderChat() {
         title: '대화를 불러오지 못했어요',
         desc: '연동 설정에서 Firebase 주소와 규칙을 확인한 뒤 다시 연결해 주세요.',
         icon: 'chat',
+        action: { label: '🔄 다시 연결', onClick: retryConnect },
       }));
     } else {
       list.appendChild(emptyState({ title: '대화를 불러오는 중…', desc: '잠시만 기다려 주세요.', loading: true }));
@@ -680,19 +816,7 @@ function renderChat() {
       icon: 'chat',
     }));
   } else {
-    const frag = document.createDocumentFragment();
-    let lastDay = '';
-    for (const msg of items) {
-      const key = dayKeyOf(msg.ts);
-      if (key !== lastDay) {
-        const divider = el('div', 'day-divider');
-        divider.appendChild(el('span', '', dayLabelOf(msg.ts)));
-        frag.appendChild(divider);
-        lastDay = key;
-      }
-      frag.appendChild(buildMessageEl(msg));
-    }
-    list.appendChild(frag);
+    list.appendChild(buildMessageFragment(items));
   }
 
   list.dataset.rendered = '1';
@@ -935,6 +1059,7 @@ function renderTodo() {
         title: '할일을 불러오지 못했어요',
         desc: '연동 설정에서 Firebase 주소와 규칙을 확인한 뒤 다시 연결해 주세요.',
         icon: 'board',
+        action: { label: '🔄 다시 연결', onClick: retryConnect },
       }));
     } else {
       placeholder.appendChild(emptyState({ title: '할일을 불러오는 중…', desc: '잠시만 기다려 주세요.', loading: true }));
@@ -1050,10 +1175,9 @@ function applyConn(status, message = '') {
   }
 
   renderMembers();
-  if (status === 'error') {
-    if (!loaded.messages) renderChat();
-    if (!loaded.todos) renderTodo();
-  }
+  // 오류 카드 ↔ 로딩 카드가 연결 상태 변화(다시 연결 등)에 바로 바뀌도록, 아직 못 읽은 목록은 항상 다시 그린다.
+  if (!loaded.messages) renderChat();
+  if (!loaded.todos) renderTodo();
 }
 
 function recomputeConn() {
@@ -1184,32 +1308,57 @@ function dbUrl(path) {
 }
 
 // Firebase Auth 토큰 없이 공개 REST 요청을 보낸다(루시아 연동 때문에 /studio는 공개 규칙).
+// 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
+// AbortController 타임아웃(읽기 15초, 쓰기/전송 12초)을 둔다.
 async function dbFetch(path, options = {}) {
   if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
 
   const method = options.method || 'GET';
   const hasBody = options.body !== undefined;
+  const isRead = method === 'GET';
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : (isRead ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS);
+  const timeoutMessage = isRead
+    ? 'Firebase 응답이 없어 연결을 멈췄어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+    : 'Firebase로 보내는 데 시간이 너무 오래 걸려 멈췄어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  let timer = null;
+  if (controller) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { controller.abort(); } catch (_err) { /* ignore */ }
+    }, timeoutMs);
+  }
+
   let res;
+  let text;
   try {
     res = await fetch(dbUrl(path), {
       method,
       headers: hasBody ? { 'Content-Type': 'application/json' } : {},
       body: hasBody ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
     });
-  } catch (_err) {
+
+    if (res.status === 401 || res.status === 403) {
+      throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 studio 경로 읽기·쓰기를 허용해 주세요.');
+    }
+
+    if (!res.ok) {
+      throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
+    }
+
+    text = await res.text();
+  } catch (err) {
+    if (err instanceof DbError) throw err;
+    if (timedOut) throw new DbError('timeout', timeoutMessage);
     throw new DbError('network', 'Firebase에 연결하지 못했어요. 인터넷 연결이나 DB 주소를 확인해 주세요.');
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
-  if (res.status === 401 || res.status === 403) {
-    throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 studio 경로 읽기·쓰기를 허용해 주세요.');
-  }
-
-  if (!res.ok) {
-    throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
-  }
-
-  const text = await res.text();
   if (!text) return null;
   try { return JSON.parse(text); } catch (_err) { return null; }
 }
@@ -1314,6 +1463,8 @@ async function startStream(path, onValue, gen) {
   open();
 
   rt.streams.push({
+    // EventSource.readyState === 1(OPEN)이면 살아 있는 스트림
+    isOpen: () => !closed && !!source && source.readyState === 1,
     close: () => {
       closed = true;
       if (source) {
@@ -1333,6 +1484,28 @@ function scheduleReconnect(delay = 8000) {
   }, delay);
 }
 
+/** EventSource 스트림이 모두 OPEN 상태인지 — 모바일 백그라운드 복귀 뒤 끊긴 스트림을 잡는다. */
+function streamsOpen() {
+  if (!rt.streams.length) return false;
+  return rt.streams.every((s) => (typeof s.isOpen === 'function' ? s.isOpen() : true));
+}
+
+/** visibilitychange·online 때 connectRealtime()을 다시 시도해야 하는 상태인지 본다. */
+function shouldAutoReconnect() {
+  if (state.mode !== 'connected') return false;
+  if (state.conn === 'error') return true;
+  if (state.conn === 'reconnecting') return true;
+  if (state.conn === 'connecting') return false; // 최초 연결이 이미 진행 중이면 그대로 둔다
+  return !streamsOpen();
+}
+
+/** 🔄 다시 연결 버튼: 즉시 새 연결을 맺는다. */
+function retryConnect() {
+  if (state.mode !== 'connected') return;
+  connectRealtime();
+  toast('Firebase에 다시 연결하고 있어요…');
+}
+
 let streamProbeBusy = false;
 async function handleStreamProblem(gen) {
   if (gen !== rt.gen || streamProbeBusy || state.mode !== 'connected') return;
@@ -1346,7 +1519,7 @@ async function handleStreamProblem(gen) {
     if (gen !== rt.gen) return;
     conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
     recomputeConn();
-    if (err && err.kind === 'network') scheduleReconnect();
+    if (err && (err.kind === 'network' || err.kind === 'timeout')) scheduleReconnect();
   } finally {
     streamProbeBusy = false;
   }
@@ -1363,6 +1536,7 @@ function armConnectTimeout(gen) {
 }
 
 async function connectRealtime() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   const gen = ++rt.gen;
   closeStreams();
   resetConn();
@@ -1398,7 +1572,7 @@ async function connectRealtime() {
     if (err && err.kind === 'locked') return;
     conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
     recomputeConn();
-    if (!err || err.kind === 'network') scheduleReconnect();
+    if (!err || err.kind === 'network' || err.kind === 'timeout') scheduleReconnect();
   }
 }
 
@@ -1458,6 +1632,8 @@ function updateModeUi() {
   if (chatInput) chatInput.placeholder = connected ? '메시지를 입력하세요' : 'Firebase 연동 후 메시지를 보낼 수 있어요';
   const chatHint = $('#chatHint');
   if (chatHint) chatHint.hidden = connected;
+  const archiveBar = $('#chatArchiveBar');
+  if (archiveBar) archiveBar.hidden = !connected;
 
   for (const id of ['todoTitle', 'todoDetail', 'todoAssignee', 'todoCategory', 'todoAddBtn']) {
     const node = document.getElementById(id);
@@ -1499,6 +1675,7 @@ function showLockScreen(message = '') {
   rt.gen += 1;
   closeStreams();
   resetConn();
+  resetArchiveState();
 
   messages = [];
   todos = [];
@@ -1568,6 +1745,7 @@ function enterStudio() {
     memberData = {};
     igCalendar = [];
     loaded = { messages: false, todos: false, members: false, ig: false };
+    resetArchiveState();
     if (state.activeTab === 'locked') state.activeTab = 'chat';
     updateModeUi();
     renderAll();
@@ -1582,6 +1760,7 @@ function enterDemoMode() {
   rt.gen += 1;
   closeStreams();
   resetConn();
+  resetArchiveState();
   setLockedChrome(false);
 
   const demo = buildDemoData();
@@ -3145,6 +3324,10 @@ function handleWriteError(err, fallbackMessage) {
     toast('권한이 없어 저장하지 못했어요. Firebase 규칙을 확인해 주세요.');
     return false;
   }
+  if (err && err.kind === 'timeout') {
+    toast((err && err.message) || '응답이 없어 요청을 멈췄어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
+    return false;
+  }
   if (err && err.kind === 'network') {
     toast('연결이 끊겼어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
     return false;
@@ -3353,6 +3536,25 @@ function bindEvents() {
       }
     });
   }
+
+  // 📦 지난 대화 보기 — 클릭했을 때만 보관함을 REST로 읽어 위에 펼친다.
+  const archiveToggleBtn = $('#archiveToggleBtn');
+  if (archiveToggleBtn) archiveToggleBtn.addEventListener('click', toggleArchive);
+
+  // 오류 배너의 '다시 연결'
+  const errorRetryBtn = $('#errorRetryBtn');
+  if (errorRetryBtn) errorRetryBtn.addEventListener('click', retryConnect);
+
+  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 다시 맺는다.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!shouldAutoReconnect()) return;
+    connectRealtime();
+  });
+  window.addEventListener('online', () => {
+    if (!shouldAutoReconnect()) return;
+    connectRealtime();
+  });
 
   // 할일 추가
   const todoForm = $('#todoForm');

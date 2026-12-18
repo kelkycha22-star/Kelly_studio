@@ -28,7 +28,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=14">
+  <link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
   <header class="topbar">
@@ -122,7 +122,10 @@
 
     <div id="errorBanner" class="banner banner--warn" role="alert" hidden>
       <p id="errorBannerText">Firebase 연결에 문제가 있어요.</p>
-      <button type="button" class="btn btn--soft btn--sm" data-goto="settings">연동 설정 확인</button>
+      <div class="banner__actions">
+        <button type="button" id="errorRetryBtn" class="btn btn--soft btn--sm">🔄 다시 연결</button>
+        <button type="button" class="btn btn--soft btn--sm" data-goto="settings">연동 설정 확인</button>
+      </div>
     </div>
 
     <nav class="tabs" role="tablist" aria-label="스튜디오 메뉴">
@@ -147,6 +150,10 @@
     <!-- 사내 채팅방 -->
     <section id="panel-chat" class="panel" role="tabpanel" aria-labelledby="tab-chat">
       <div class="card chat-card">
+        <div id="chatArchiveBar" class="chat-archive-bar" hidden>
+          <button type="button" id="archiveToggleBtn" class="btn btn--ghost btn--sm chat-archive-bar__btn" aria-expanded="false" aria-controls="chatList">📦 지난 대화 보기</button>
+          <span id="archiveInfo" class="chat-archive-bar__info" aria-live="polite"></span>
+        </div>
         <div id="chatScroll" class="chat-scroll" tabindex="0" aria-label="대화 내용">
           <div id="chatList" class="chat-list"></div>
         </div>
@@ -417,6 +424,6 @@
     </article>
   </template>
 
-  <script type="module" src="app.js?v=14"></script>
+  <script type="module" src="app.js?v=15"></script>
 </body>
 </html>
