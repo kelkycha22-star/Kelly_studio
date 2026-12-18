@@ -1989,6 +1989,29 @@ textarea:focus-visible {
   border-radius: 18px;
 }
 
+/* 할일 카테고리 필터가 켜졌을 때 — 지금 고른 조건만 보고 있음을 알리고 바로 풀 수 있게 한다 */
+.todo-filterbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-line);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--brand-ink);
+  word-break: keep-all;
+}
+
+.todo-filterbar__label { min-width: 0; }
+.todo-filterbar .btn { flex: none; }
+.board > .empty {
+  grid-column: 1 / -1;
+}
+
 /* ---------- 연동 설정 ---------- */
 
 .settings-grid {
@@ -3080,7 +3103,27 @@ textarea:focus-visible {
 }
 
 .ig-dayitem:hover { border-color: var(--brand-line); }
+.ig-dayitem.is-active { border-color: var(--brand-line); box-shadow: 0 0 0 2px var(--brand-soft); }
 .ig-dayitem .ig-item__title { font-size: 0.88rem; }
+
+/* v18: 필터 결과 보기 — 필터에 맞는 날짜별 일정 묶음 */
+.ig-fhead { align-items: center; }
+.ig-fgroup { margin-top: 12px; }
+.ig-fgroup + .ig-fgroup { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.ig-fgroup__head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ig-fgroup__date { font-size: 0.88rem; font-weight: 800; color: var(--ink); }
+.ig-fgroup__count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-line);
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--brand-ink);
+}
+.ig-fgroup__only { margin-left: auto; flex: none; white-space: nowrap; }
+.ig-fgroup__list { margin-top: 8px; }
+.ig-nodata__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 
 @media (max-width: 760px) {
   .ig-top { padding: 12px 12px 8px; }

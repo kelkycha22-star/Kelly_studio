@@ -1,9 +1,9 @@
 /* Kelly 스튜디오 — service worker (offline shell) */
 
-const CACHE_NAME = 'kelly-studio-v15';
+const CACHE_NAME = 'kelly-studio-v16';
 // index.html의 ?v= 값과 맞춰 둔다. 자산 내용이 바뀌면 이 값을 올리면
 // (index.html의 쿼리도 같은 값으로) 새 자산이 즉시 내려간다.
-const ASSET_VERSION = '17';
+const ASSET_VERSION = '18';
 const APP_SHELL = [
   './',
   './index.html',

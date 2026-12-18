@@ -11,7 +11,7 @@
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v18';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -229,6 +229,7 @@ const state = {
   instaStatus: FILTER_ALL, // 상태별 필터: all | kelly | plan | producing | review | ready | published
   igDay: null,         // 달력에서 선택한 날짜(selectedDate, 'YYYY-MM-DD'). 비면 그 달의 기본 날(오늘 → 첫 일정일 → 1일)
   igSelectedId: null,  // 상세를 보고 있는 일정 id
+  igFilterMode: 'day', // 'day' = 선택한 하루만 · 'filtered' = 필터에 맞는 날짜별 일정 전체 모아 보기
   igEditing: false,    // 수정 폼 열림 여부
   igConflict: null,    // 저장 직전 감지된 충돌 정보 { latest }
   igAdding: false,     // 새 일정 추가 폼 열림 여부
@@ -1089,6 +1090,30 @@ function renderTodo() {
   const visible = todos.filter((t) => state.todoFilter === FILTER_ALL || t.category === state.todoFilter);
 
   const frag = document.createDocumentFragment();
+  if (state.todoFilter !== FILTER_ALL) {
+    const cat = CATEGORIES[state.todoFilter];
+    const bar = el('div', 'todo-filterbar');
+    bar.appendChild(el('span', 'todo-filterbar__label', `${cat.emoji} ${cat.name} 할일만 보고 있어요 · ${visible.length}건`));
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'btn btn--ghost btn--xs';
+    resetBtn.dataset.todoFilterReset = '1';
+    resetBtn.textContent = '전체 보기';
+    resetBtn.setAttribute('aria-label', `${cat.name} 필터를 풀고 전체 할일 보기`);
+    bar.appendChild(resetBtn);
+    frag.appendChild(bar);
+    // 고른 카테고리에 할일이 하나도 없으면 빈 3칸 대신 안내 카드 하나로 보여 준다.
+    if (!visible.length) {
+      frag.appendChild(emptyState({
+        title: `${cat.name} 할일이 아직 없어요`,
+        desc: '다른 카테고리를 고르거나 전체 보기로 돌아가면 모든 할일을 볼 수 있어요.',
+        icon: 'board',
+        action: { label: '🗂️ 전체 할일 보기', onClick: () => setTodoFilter(FILTER_ALL) },
+      }));
+      board.appendChild(frag);
+      return;
+    }
+  }
   for (const col of COLUMNS) {
     const colEl = el('section', 'column');
     colEl.dataset.status = col.id;
@@ -1702,6 +1727,7 @@ function showLockScreen(message = '') {
   loaded = { messages: false, todos: false, members: false, ig: false };
   state.igSelectedId = null;
   state.igDay = null;
+  state.igFilterMode = 'day';
   state.igEditing = false;
   state.igConflict = null;
   state.igAdding = false;
@@ -2075,6 +2101,114 @@ function igVisibleItemsForDay(dateKey) {
   return igCalendar.filter((it) => it.date === dateKey && (state.instaAxis === FILTER_ALL || it.axis === state.instaAxis) && igMatchesStatus(it, state.instaStatus));
 }
 
+/* ---------- 필터 결과 보기 (v18) ---------- */
+
+function igHasActiveFilter() {
+  return state.instaAxis !== FILTER_ALL || state.instaStatus !== FILTER_ALL;
+}
+
+function igFilterLabel() {
+  const parts = [];
+  if (state.instaAxis !== FILTER_ALL && IG_AXES[state.instaAxis]) parts.push(`${IG_AXES[state.instaAxis].mark} ${IG_AXES[state.instaAxis].name}`);
+  if (state.instaStatus !== FILTER_ALL) {
+    const def = IG_STATUS_FILTERS.find((d) => d.id === state.instaStatus);
+    parts.push(def ? def.label : state.instaStatus);
+  }
+  return parts.join(' · ');
+}
+
+function igSortByDate(items) {
+  return items.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time || '').localeCompare(String(b.time || '')) || String(a.id).localeCompare(String(b.id)));
+}
+
+/** 지금 고른 축·상태 필터에 맞는 모든 일정 (날짜순) */
+function igFilteredMatches() {
+  return igSortByDate(igCalendar.filter((it) => (state.instaAxis === FILTER_ALL || it.axis === state.instaAxis) && igMatchesStatus(it, state.instaStatus)));
+}
+
+/** 지금 고른 필터에 맞는 그 달의 일정 (날짜·시간순) */
+function igFilteredItemsInMonth(monthKey) {
+  return igSortByDate(igItemsInMonth(monthKey, state.instaAxis));
+}
+
+/** 필터에 맞는 일정이 있는 달 목록 [{ month, count }] */
+function igFilteredMonths() {
+  const counts = {};
+  for (const it of igFilteredMatches()) {
+    const key = it.date.slice(0, 7);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return Object.keys(counts).sort().map((month) => ({ month, count: counts[month] }));
+}
+
+/**
+ * 필터 칩을 눌렀을 때의 화면 전환.
+ * - 전체+전체가 아닌 필터가 켜지면 'filtered' 모드: 필터에 맞는 날짜별 일정 전체를 모아 보여 준다.
+ * - 지금 고른 날짜(state.igDay)에 맞는 일정이 없으면 이번 달(없으면 전체)의 첫 번째 맞는 날짜로 옮긴다.
+ */
+function applyIgFilterChange() {
+  state.igSelectedId = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
+
+  if (!igHasActiveFilter()) {
+    state.igFilterMode = 'day';
+    renderInsta();
+    return;
+  }
+
+  state.igFilterMode = 'filtered';
+  const monthKey = igCurrentMonth();
+  const dayHasMatch = !!state.igDay && state.igDay.startsWith(`${monthKey}-`) && igVisibleItemsForDay(state.igDay).length > 0;
+  if (!dayHasMatch) {
+    let target = igFilteredItemsInMonth(monthKey)[0] || null;
+    if (!target) {
+      // 이번 달에는 없으면 전체에서 첫 번째 맞는 날짜 — 그 달로 함께 이동한다.
+      target = igFilteredMatches()[0] || null;
+      if (target) state.instaMonth = target.date.slice(0, 7);
+    }
+    if (target) state.igDay = target.date;
+  }
+  renderInsta();
+}
+
+/** '필터에 맞는 날짜 전체 보기'로 되돌린다 (날짜를 직접 클릭해 하루만 보던 상태에서). */
+function showIgFilteredView() {
+  if (!igHasActiveFilter()) { renderInsta(); return; }
+  state.igSelectedId = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
+  state.igFilterMode = 'filtered';
+  const monthKey = igCurrentMonth();
+  const dayHasMatch = !!state.igDay && state.igDay.startsWith(`${monthKey}-`) && igVisibleItemsForDay(state.igDay).length > 0;
+  if (!dayHasMatch) {
+    let target = igFilteredItemsInMonth(monthKey)[0] || null;
+    if (!target) {
+      target = igFilteredMatches()[0] || null;
+      if (target) state.instaMonth = target.date.slice(0, 7);
+    }
+    if (target) state.igDay = target.date;
+  }
+  renderInsta();
+}
+
+/** 필터 결과 화면에서 다른 달로 바로 이동 */
+function jumpIgFilteredMonth(monthKey) {
+  if (!/^\d{4}-\d{2}$/.test(String(monthKey || ''))) return;
+  state.instaMonth = monthKey;
+  state.igSelectedId = null;
+  state.igAdding = false;
+  state.igShowMonthList = false;
+  igResetDetailState();
+  const items = igFilteredItemsInMonth(monthKey);
+  state.igDay = items.length ? items[0].date : igDefaultDayForMonth(monthKey);
+  state.igFilterMode = igHasActiveFilter() ? 'filtered' : 'day';
+  renderInsta();
+  scrollIgDetailIntoView();
+}
+
 /** 달을 바꿀 때 기본으로 선택할 날: 이번 달이면 오늘, 다른 달이면 첫 일정이 있는 날(없으면 1일). */
 function igDefaultDayForMonth(monthKey) {
   if (monthKey === igMonthKeyOf(new Date())) return igTodayKey();
@@ -2244,8 +2378,10 @@ function renderIgGrid(monthKey) {
 
     const dayItems = out ? [] : igVisibleItemsForDay(dateKey);
     const allDayItems = out ? [] : igCalendar.filter((it) => it.date === dateKey);
-    if (allDayItems.length) cell.classList.add('has-items');
-    const hasOverdue = !out && allDayItems.some((it) => igIsPastIncomplete(it, todayKey));
+    // 필터가 켜져 있으면 날짜의 건수·미완료 표시도 필터에 맞는 일정 기준으로 보여 준다.
+    const countItems = igHasActiveFilter() ? dayItems : allDayItems;
+    if (countItems.length) cell.classList.add('has-items');
+    const hasOverdue = !out && countItems.some((it) => igIsPastIncomplete(it, todayKey));
     if (hasOverdue) cell.classList.add('has-overdue');
     const isSelected = !out && dateKey === state.igDay;
     if (isSelected) cell.classList.add('is-selected');
@@ -2267,8 +2403,8 @@ function renderIgGrid(monthKey) {
     }
     const tag = IG_DAY_TAGS[dateKey];
     if (tag) top.appendChild(el('span', 'ig-cell__tag', tag));
-    if (allDayItems.length && !out) {
-      const badge = el('span', 'ig-cell__count', String(allDayItems.length));
+    if (countItems.length && !out) {
+      const badge = el('span', 'ig-cell__count', String(countItems.length));
       badge.setAttribute('aria-hidden', 'true');
       top.appendChild(badge);
     }
@@ -2332,14 +2468,15 @@ function buildIgDetailHead(item) {
   titleWrap.appendChild(dateRow);
   titleWrap.appendChild(el('h3', 'ig-detail__title', item.title));
   head.appendChild(titleWrap);
-  // 같은 날 일정이 여러 건이면 그 날의 목록으로 돌아가는 버튼을 둔다.
-  if (igVisibleItemsForDay(item.date).length > 1) {
+  // 같은 날 일정이 여러 건이거나 필터 결과 모드면 목록으로 돌아가는 버튼을 둔다.
+  const inFiltered = state.igFilterMode === 'filtered' && igHasActiveFilter();
+  if (inFiltered || igVisibleItemsForDay(item.date).length > 1) {
     const backBtn = document.createElement('button');
     backBtn.type = 'button';
     backBtn.id = 'igDetailBack';
     backBtn.className = 'btn btn--soft btn--xs ig-detail__back';
-    backBtn.textContent = `← ${Number(item.date.slice(5, 7))}월 ${Number(item.date.slice(8, 10))}일 목록`;
-    backBtn.setAttribute('aria-label', `${igDateLabel(item.date)} 일정 목록으로 돌아가기`);
+    backBtn.textContent = inFiltered ? '← 필터 결과 목록' : `← ${Number(item.date.slice(5, 7))}월 ${Number(item.date.slice(8, 10))}일 목록`;
+    backBtn.setAttribute('aria-label', inFiltered ? `${igFilterLabel()} 필터 결과 목록으로 돌아가기` : `${igDateLabel(item.date)} 일정 목록으로 돌아가기`);
     head.appendChild(backBtn);
   }
   return head;
@@ -2742,6 +2879,26 @@ function updateIgEditConflictLive(item) {
   warn.textContent = `그 사이 ${item.updatedBy}님이 수정했어요 (${igFormatDateTime(item.updatedAt)}${last ? ` · ${last.summary}` : ''}). 저장하면 충돌 확인을 거쳐요.`;
 }
 
+function buildIgDayItemButton(item, topLabel) {
+  const axis = IG_AXES[item.axis];
+  const fmt = IG_FORMATS[item.format];
+  const st = IG_STATUSES[item.status];
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `ig-dayitem ig-item--${axis.cls}${state.igSelectedId === item.id ? ' is-active' : ''}`;
+  btn.dataset.igId = item.id;
+  const top = el('div', 'ig-item__top');
+  top.appendChild(el('span', 'ig-item__date', topLabel));
+  top.appendChild(el('span', `ig-item__status ig-item__status--${st.tone}`, `${st.icon} ${st.label}`));
+  const badges = el('div', 'ig-item__badges');
+  badges.appendChild(igBadge(`${axis.mark} ${axis.name}`, `ig-badge--${axis.cls}`));
+  badges.appendChild(igBadge(`${fmt.icon} ${fmt.label}`, 'ig-badge--format'));
+  if (igIsPastIncomplete(item)) badges.appendChild(igBadge('⚠️ 지난 일정 미완료', 'ig-badge--overdue'));
+  if (item.conflict) badges.appendChild(igBadge('⚠ 충돌', 'ig-badge--conflict'));
+  btn.append(top, badges, el('div', 'ig-item__title', item.title));
+  return btn;
+}
+
 function buildIgDayView(dateKey, items) {
   const frag = document.createDocumentFragment();
   const head = el('div', 'ig-detail__head');
@@ -2749,28 +2906,21 @@ function buildIgDayView(dateKey, items) {
   titleWrap.appendChild(el('div', 'ig-detail__date', igFullDateLabel(dateKey)));
   titleWrap.appendChild(el('h3', 'ig-detail__title', `이 날의 일정 ${items.length}건`));
   head.appendChild(titleWrap);
+  if (igHasActiveFilter()) {
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.id = 'igShowFiltered';
+    allBtn.className = 'btn btn--soft btn--xs ig-detail__back';
+    allBtn.textContent = '↩ 필터 결과 전체';
+    allBtn.setAttribute('aria-label', `${igFilterLabel()} 필터에 맞는 날짜 전체 보기`);
+    head.appendChild(allBtn);
+  }
   frag.appendChild(head);
   frag.appendChild(el('p', 'ig-dayview__hint', '아래 일정을 누르면 상세·의견·수정 이력을 볼 수 있어요. 다른 의견이 있으면 새 일정으로 추가할 수 있어요.'));
 
   const listWrap = el('div', 'ig-daylist');
   for (const item of items) {
-    const axis = IG_AXES[item.axis];
-    const fmt = IG_FORMATS[item.format];
-    const st = IG_STATUSES[item.status];
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `ig-dayitem ig-item--${axis.cls}`;
-    btn.dataset.igId = item.id;
-    const top = el('div', 'ig-item__top');
-    top.appendChild(el('span', 'ig-item__date', `${item.time || '시간 미정'}`));
-    top.appendChild(el('span', `ig-item__status ig-item__status--${st.tone}`, `${st.icon} ${st.label}`));
-    const badges = el('div', 'ig-item__badges');
-    badges.appendChild(igBadge(`${axis.mark} ${axis.name}`, `ig-badge--${axis.cls}`));
-    badges.appendChild(igBadge(`${fmt.icon} ${fmt.label}`, 'ig-badge--format'));
-    if (igIsPastIncomplete(item)) badges.appendChild(igBadge('⚠️ 지난 일정 미완료', 'ig-badge--overdue'));
-    if (item.conflict) badges.appendChild(igBadge('⚠ 충돌', 'ig-badge--conflict'));
-    btn.append(top, badges, el('div', 'ig-item__title', item.title));
-    listWrap.appendChild(btn);
+    listWrap.appendChild(buildIgDayItemButton(item, `${item.time || '시간 미정'}`));
   }
   frag.appendChild(listWrap);
 
@@ -2786,6 +2936,96 @@ function buildIgDayView(dateKey, items) {
   return frag;
 }
 
+/** 필터에 맞는 날짜들의 일정을 날짜순으로 모아 보여 주는 카드 (v18) */
+function buildIgFilteredView(items, monthKey) {
+  const frag = document.createDocumentFragment();
+  const label = igFilterLabel();
+  const head = el('div', 'ig-detail__head ig-fhead');
+  const titleWrap = el('div', 'ig-detail__titlewrap');
+  titleWrap.appendChild(el('div', 'ig-detail__date', `${monthKey.slice(0, 4)}년 ${Number(monthKey.slice(5, 7))}월 · 선택한 필터`));
+  titleWrap.appendChild(el('h3', 'ig-detail__title', `${label} · ${items.length}건`));
+  head.appendChild(titleWrap);
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'igFilterReset';
+  resetBtn.className = 'btn btn--soft btn--xs ig-detail__back';
+  resetBtn.textContent = '필터 해제';
+  head.appendChild(resetBtn);
+  frag.appendChild(head);
+  frag.appendChild(el('p', 'ig-dayview__hint', '지금 고른 필터에 맞는 날짜만 날짜순으로 모았어요. 카드를 누르면 상세·수정·날짜 옮기기를 할 수 있고, 날짜를 직접 누르면 그 날만 볼 수 있어요.'));
+
+  // 날짜별로 묶는다 (items 는 이미 날짜·시간순)
+  const dates = [];
+  const byDate = new Map();
+  for (const item of items) {
+    if (!byDate.has(item.date)) { byDate.set(item.date, []); dates.push(item.date); }
+    byDate.get(item.date).push(item);
+  }
+
+  for (const dateKey of dates) {
+    const dayItems = byDate.get(dateKey);
+    const group = el('section', 'ig-fgroup');
+    group.dataset.igGroup = dateKey;
+    const gHead = el('div', 'ig-fgroup__head');
+    const parsed = igParseDateKey(dateKey);
+    const wd = parsed ? IG_WEEKDAYS[parsed.getDay()] : '';
+    gHead.appendChild(el('span', 'ig-fgroup__date', `${Number(dateKey.slice(5, 7))}월 ${Number(dateKey.slice(8, 10))}일 (${wd})`));
+    gHead.appendChild(el('span', 'ig-fgroup__count', `${dayItems.length}건`));
+    const onlyBtn = document.createElement('button');
+    onlyBtn.type = 'button';
+    onlyBtn.className = 'btn btn--ghost btn--xs ig-fgroup__only';
+    onlyBtn.dataset.igDay = dateKey;
+    onlyBtn.textContent = `${Number(dateKey.slice(8, 10))}일만 보기`;
+    onlyBtn.setAttribute('aria-label', `${igDateLabel(dateKey)} 일정만 보기`);
+    gHead.appendChild(onlyBtn);
+    group.appendChild(gHead);
+
+    const listWrap = el('div', 'ig-daylist ig-fgroup__list');
+    for (const item of dayItems) {
+      listWrap.appendChild(buildIgDayItemButton(item, `${Number(dateKey.slice(5, 7))}/${Number(dateKey.slice(8, 10))} (${wd}) · ${item.time || '시간 미정'}`));
+    }
+    group.appendChild(listWrap);
+    frag.appendChild(group);
+  }
+  return frag;
+}
+
+/** 이 달에는 필터에 맞는 일정이 없을 때 — 다른 달에 있으면 바로 갈 수 있는 버튼을 함께 보여 준다. */
+function buildIgFilteredEmptyView(monthKey) {
+  const frag = document.createDocumentFragment();
+  const wrap = el('div', 'ig-nodata');
+  const icon = el('div', 'ig-nodata__icon', '🔎');
+  icon.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(icon);
+  wrap.appendChild(el('div', 'ig-nodata__date', `${monthKey.slice(0, 4)}년 ${Number(monthKey.slice(5, 7))}월 · ${igFilterLabel()}`));
+  wrap.appendChild(el('h3', 'ig-nodata__title', '이 달에는 필터에 맞는 일정이 없어요'));
+  const otherMonths = igFilteredMonths().filter((m) => m.month !== monthKey);
+  if (otherMonths.length) {
+    wrap.appendChild(el('p', 'ig-nodata__desc', '다른 달에 맞는 일정이 있어요. 아래에서 바로 이동해 보세요.'));
+    const row = el('div', 'ig-nodata__actions');
+    for (const m of otherMonths) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn--soft btn--sm';
+      b.dataset.igMonthJump = m.month;
+      b.textContent = `${Number(m.month.slice(5, 7))}월 (${m.count}건)`;
+      b.setAttribute('aria-label', `${m.month.slice(0, 4)}년 ${Number(m.month.slice(5, 7))}월 필터 결과 보기`);
+      row.appendChild(b);
+    }
+    wrap.appendChild(row);
+  } else {
+    wrap.appendChild(el('p', 'ig-nodata__desc', '지금 고른 필터에 맞는 일정이 아직 없어요. 필터를 바꾸거나 전체로 되돌려 보세요.'));
+  }
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'igFilterReset';
+  resetBtn.className = 'btn btn--ghost btn--sm';
+  resetBtn.textContent = '전체 필터 보기';
+  wrap.appendChild(resetBtn);
+  frag.appendChild(wrap);
+  return frag;
+}
+
 /** 선택한 날짜에 일정이 0건일 때 보여 주는 '일정 없음' 상태 카드. */
 function buildIgEmptyDayView(dateKey, allDayItems) {
   const frag = document.createDocumentFragment();
@@ -2795,8 +3035,17 @@ function buildIgEmptyDayView(dateKey, allDayItems) {
   wrap.appendChild(icon);
   wrap.appendChild(el('div', 'ig-nodata__date', igFullDateLabel(dateKey)));
   wrap.appendChild(el('h3', 'ig-nodata__title', '등록된 일정이 없습니다'));
-  if (allDayItems.length) {
-    wrap.appendChild(el('p', 'ig-nodata__desc', `지금 선택한 축·상태 필터에 맞는 일정은 없고, 다른 일정이 ${allDayItems.length}건 있어요.`));
+  if (igHasActiveFilter()) {
+    wrap.appendChild(el('p', 'ig-nodata__desc', allDayItems.length
+      ? `지금 선택한 축·상태 필터에 맞는 일정은 없고, 다른 일정이 ${allDayItems.length}건 있어요.`
+      : '이 날짜에는 지금 고른 필터에 맞는 일정이 없어요.'));
+    const filteredBtn = document.createElement('button');
+    filteredBtn.type = 'button';
+    filteredBtn.className = 'btn btn--soft btn--sm';
+    filteredBtn.id = 'igShowFiltered';
+    filteredBtn.textContent = '↩ 필터에 맞는 날짜 전체 보기';
+    filteredBtn.setAttribute('aria-label', `${igFilterLabel()} 필터에 맞는 날짜 전체 보기`);
+    wrap.appendChild(filteredBtn);
     const showAllBtn = document.createElement('button');
     showAllBtn.type = 'button';
     showAllBtn.className = 'btn btn--ghost btn--sm';
@@ -2829,35 +3078,56 @@ function renderIgDetail() {
     return;
   }
 
-  const items = igVisibleItemsForDay(day);
+  const filteredMode = state.igFilterMode === 'filtered' && igHasActiveFilter();
+  const monthKey = igCurrentMonth();
+  const filteredItems = filteredMode ? igFilteredItemsInMonth(monthKey) : [];
+  const items = filteredMode ? filteredItems : igVisibleItemsForDay(day);
   const allDayItems = igCalendar.filter((it) => it.date === day);
 
-  // 고른 일정이 지금 선택한 날짜·축 필터 결과에 없으면 상세 선택만 푼다.
+  // 고른 일정이 지금 보이는 목록(필터 결과 또는 그 날)에 없으면 상세 선택만 푼다.
   if (state.igSelectedId && !items.some((it) => it.id === state.igSelectedId)) {
     state.igSelectedId = null;
     igResetDetailState();
   }
 
-  // 일정 0건 → '일정 없음' 상태 카드
-  if (!items.length) {
-    root.hidden = false;
-    root.dataset.forId = '';
-    root.replaceChildren(buildIgEmptyDayView(day, allDayItems));
-    return;
+  if (filteredMode) {
+    // 필터 결과 모드: 고른 일정이 없으면 이 달의 필터에 맞는 날짜·일정을 날짜순으로 모아 보여 준다.
+    if (!state.igSelectedId) {
+      root.hidden = false;
+      root.dataset.forId = '';
+      root.replaceChildren(items.length ? buildIgFilteredView(items, monthKey) : buildIgFilteredEmptyView(monthKey));
+      return;
+    }
+  } else {
+    // 일정 0건 → '일정 없음' 상태 카드
+    if (!items.length) {
+      root.hidden = false;
+      root.dataset.forId = '';
+      root.replaceChildren(buildIgEmptyDayView(day, allDayItems));
+      return;
+    }
+
+    // 일정 1건 → 그 일정 상세를 바로 보여 준다.
+    if (items.length === 1 && state.igSelectedId !== items[0].id) {
+      state.igSelectedId = items[0].id;
+      igResetDetailState();
+    }
+
+    // 일정 여러 건 & 고른 일정 없음 → 그 날의 일정 목록만 표시한다.
+    const dayItem = state.igSelectedId ? items.find((it) => it.id === state.igSelectedId) : null;
+    if (!dayItem) {
+      root.hidden = false;
+      root.dataset.forId = '';
+      root.replaceChildren(buildIgDayView(day, items));
+      return;
+    }
   }
 
-  // 일정 1건 → 그 일정 상세를 바로 보여 준다.
-  if (items.length === 1 && state.igSelectedId !== items[0].id) {
-    state.igSelectedId = items[0].id;
-    igResetDetailState();
-  }
-
-  // 일정 여러 건 & 고른 일정 없음 → 그 날의 일정 목록만 표시한다.
   const item = state.igSelectedId ? items.find((it) => it.id === state.igSelectedId) : null;
   if (!item) {
-    root.hidden = false;
+    root.hidden = true;
     root.dataset.forId = '';
-    root.replaceChildren(buildIgDayView(day, items));
+    root.replaceChildren();
     return;
   }
   root.hidden = false;
@@ -3044,6 +3314,7 @@ function renderInsta() {
   if (!panel) return;
   if (!state.instaMonth) state.instaMonth = igMonthKeyOf(new Date());
   const monthKey = igCurrentMonth();
+  if (state.igFilterMode === 'filtered' && !igHasActiveFilter()) state.igFilterMode = 'day';
   // 선택 날짜(selectedDate)는 그 달 안의 하루로 유지: 없거나 달이 바뀌었으면 기본 날(오늘 → 첫 일정일 → 1일)
   if (!state.igDay || !state.igDay.startsWith(`${monthKey}-`)) {
     state.igDay = igDefaultDayForMonth(monthKey);
@@ -3073,6 +3344,8 @@ function scrollIgDetailIntoView() {
 function openIgDay(dateKey) {
   const items = igVisibleItemsForDay(dateKey);
   state.igDay = dateKey;
+  // 달력에서 날짜를 직접 눌렀으면 그 날만 보는 'day' 모드 (필터는 그대로 유지)
+  state.igFilterMode = 'day';
   state.igSelectedId = items.length === 1 ? items[0].id : null;
   state.igAdding = false;
   state.igShowMonthList = false;
@@ -3094,9 +3367,15 @@ function openIgItem(id) {
   scrollIgDetailIntoView();
 }
 
-/** 일정 상세에서 그 날짜 화면(여러 건이면 그 날의 목록)으로 되돌아간다. 일정이 1건인 날은 이미 그 날짜 화면이다. */
+/** 일정 상세에서 그 날짜 화면(여러 건이면 그 날의 목록) 또는 필터 결과 목록으로 되돌아간다. */
 function closeIgDetail() {
   if (!state.igDay) return;
+  if (state.igFilterMode === 'filtered' && igHasActiveFilter()) {
+    state.igSelectedId = null;
+    igResetDetailState();
+    renderInsta();
+    return;
+  }
   if (igVisibleItemsForDay(state.igDay).length === 1) return;
   state.igSelectedId = null;
   igResetDetailState();
@@ -3304,6 +3583,11 @@ async function saveIgEdit(id, next, author, reason, summary, conflict) {
   state.instaMonth = next.date.slice(0, 7);
   state.igDay = next.date;
   state.igSelectedId = id;
+  // 필터 결과 모드에서 수정한 결과가 더 이상 필터에 맞지 않으면 그 날짜 화면으로 보여 준다.
+  if (state.igFilterMode === 'filtered') {
+    const stillMatches = (state.instaAxis === FILTER_ALL || next.axis === state.instaAxis) && igMatchesStatus(next, state.instaStatus);
+    if (!stillMatches) state.igFilterMode = 'day';
+  }
   toast(conflict ? '충돌로 표시하고 저장했어요. 피클(팀장)이 정리할 수 있어요.' : '수정 내용을 저장했어요.');
 
   try {
@@ -3425,6 +3709,10 @@ async function submitIgAdd() {
     state.igDay = next.date;
     state.igSelectedId = id;
     state.igShowMonthList = false;
+    if (state.igFilterMode === 'filtered') {
+      const stillMatches = (state.instaAxis === FILTER_ALL || next.axis === state.instaAxis) && igMatchesStatus(next, state.instaStatus);
+      if (!stillMatches) state.igFilterMode = 'day';
+    }
     igResetDetailState();
     if (created) toast('이 날짜에 새 일정을 등록했어요.');
 
@@ -3453,6 +3741,11 @@ function shiftIgMonth(delta) {
   state.igAdding = false;
   state.igShowMonthList = false;
   igResetDetailState();
+  // 필터 결과 모드로 달을 넘기면 그 달의 필터에 맞는 첫 날짜를 선택한다.
+  if (state.igFilterMode === 'filtered' && igHasActiveFilter()) {
+    const first = igFilteredItemsInMonth(state.instaMonth)[0];
+    if (first) state.igDay = first.date;
+  }
   renderInsta();
 }
 
@@ -3742,6 +4035,10 @@ function bindEvents() {
   const board = $('#todoBoard');
   if (board) {
     board.addEventListener('click', async (event) => {
+      if (event.target.closest('[data-todo-filter-reset]')) {
+        setTodoFilter(FILTER_ALL);
+        return;
+      }
       const btn = event.target.closest('button[data-action]');
       if (btn) {
         if (!canWrite()) return;
@@ -3752,6 +4049,7 @@ function bindEvents() {
           if (action === 'delete') {
             if (!confirm('이 할일을 삭제할까요?')) return;
             await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            expandedTodoIds.delete(id);
           } else if (COLUMNS.some((c) => c.id === action)) {
             await dbFetch(`${DB_ROOT}/todos/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: action } });
           }
@@ -3929,19 +4227,28 @@ function bindEvents() {
       const axisBtn = event.target.closest('[data-ig-axis]');
       if (axisBtn) {
         state.instaAxis = axisBtn.dataset.igAxis || FILTER_ALL;
-        renderInsta();
+        applyIgFilterChange();
         return;
       }
       const statusBtn = event.target.closest('[data-ig-status]');
       if (statusBtn) {
         state.instaStatus = statusBtn.dataset.igStatus || FILTER_ALL;
-        renderInsta();
+        applyIgFilterChange();
         return;
       }
       if (event.target.closest('#igFilterReset')) {
         state.instaAxis = FILTER_ALL;
         state.instaStatus = FILTER_ALL;
-        renderInsta();
+        applyIgFilterChange();
+        return;
+      }
+      if (event.target.closest('#igShowFiltered')) {
+        showIgFilteredView();
+        return;
+      }
+      const monthJumpBtn = event.target.closest('[data-ig-month-jump]');
+      if (monthJumpBtn) {
+        jumpIgFilteredMonth(monthJumpBtn.dataset.igMonthJump);
         return;
       }
       const shiftBtn = event.target.closest('[data-ig-date-shift]');
