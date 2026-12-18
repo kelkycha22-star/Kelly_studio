@@ -1209,6 +1209,125 @@ textarea:focus-visible {
   padding: 18px 12px;
 }
 
+/* v18: 보관함을 [날짜·시각 · 보낸이 · 한 줄 제목] 목록으로 가볍게 보여 주고, 누른 항목만 펼친다 */
+.archive-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.archive-more__btn { flex: none; }
+.archive-all-toggle { flex: none; margin-left: auto; }
+.archive-more__info {
+  flex: 1 1 100%;
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.45;
+  word-break: keep-all;
+}
+
+.archive-list { display: flex; flex-direction: column; gap: 6px; }
+
+.archive-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--glass-2);
+  overflow: hidden;
+}
+
+.archive-item.is-open {
+  border-color: var(--brand-line);
+  background: var(--glass);
+}
+
+.archive-item__head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 30px 9px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+
+.archive-item__head:hover { background: var(--brand-soft); }
+
+.archive-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.archive-item__when {
+  font-weight: 800;
+  color: var(--brand-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-item__who {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.archive-item__who::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--mc, var(--brand));
+  flex: none;
+}
+
+.archive-item__title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.archive-item__chev {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.78rem;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.archive-item.is-open .archive-item__chev { transform: translateY(-50%) rotate(180deg); }
+
+.archive-item__body {
+  padding: 8px 12px 11px;
+  border-top: 1px dashed var(--line);
+}
+
+.archive-item__body[hidden] { display: none; }
+
+.archive-item__text {
+  font-size: 0.84rem;
+  line-height: 1.62;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.archive-item__text a { color: var(--brand-ink); text-decoration: underline; word-break: break-all; }
+
 .msg {
   display: flex;
   align-items: flex-start;

@@ -249,7 +249,11 @@ let isSendingChat = false;
 // 📦 지난 대화 보관함: 평소에는 /studio/messages(최신 50건)만 실시간으로 보고,
 // 보관함(/studio/messages_archive)은 버튼을 눌렀을 때만 REST로 한 번 읽는다.
 let archiveMessages = [];
-const archiveState = { open: false, loaded: false, loading: false, error: '' };
+// 보관함은 기본으로 최신 50건만 그리고, '이전 대화 50건 더 보기'로 50건씩 추가한다.
+const ARCHIVE_PAGE_SIZE = 50;
+const archiveState = { open: false, loaded: false, loading: false, error: '', shown: ARCHIVE_PAGE_SIZE };
+// 보관함 목록에서 펼쳐 둔 항목 id (제목만 보이던 항목을 아코디언처럼 펼친다)
+const expandedArchiveIds = new Set();
 
 const rt = {
   gen: 0,
@@ -691,6 +695,8 @@ function resetArchiveState() {
   archiveState.loaded = false;
   archiveState.loading = false;
   archiveState.error = '';
+  archiveState.shown = ARCHIVE_PAGE_SIZE;
+  expandedArchiveIds.clear();
   renderArchiveBar();
 }
 
@@ -701,7 +707,14 @@ function renderArchiveBar() {
   btn.setAttribute('aria-expanded', archiveState.open ? 'true' : 'false');
   const info = $('#archiveInfo');
   if (info) {
-    info.textContent = archiveState.loaded ? `지난 대화 ${archiveMessages.length}건 보관 중` : '';
+    if (!archiveState.loaded) {
+      info.textContent = '';
+    } else if (archiveState.open) {
+      const shown = Math.min(archiveState.shown, archiveMessages.length);
+      info.textContent = `지난 대화 ${archiveMessages.length}건 보관 중 · 최신 ${shown}건 표시 중`;
+    } else {
+      info.textContent = `지난 대화 ${archiveMessages.length}건 보관 중`;
+    }
   }
 }
 
@@ -728,7 +741,8 @@ async function loadArchive() {
 function scrollToArchiveBoundary() {
   requestAnimationFrame(() => {
     const scroller = $('#chatScroll');
-    const mark = $('#chatList .day-divider--archive');
+    // 보관함 영역의 맨 위(더 보기 버튼 또는 첫 날짜 구분선)를 화면 위로 올린다.
+    const mark = $('#chatList .archive-more') || $('#chatList .day-divider') || $('#chatList .day-divider--archive');
     if (!scroller || !mark) return;
     const sRect = scroller.getBoundingClientRect();
     const mRect = mark.getBoundingClientRect();
@@ -736,10 +750,25 @@ function scrollToArchiveBoundary() {
   });
 }
 
+/** 보관함에서 이전 대화를 50건 더 펼친다. 보던 위치는 그대로 유지한다. */
+function showMoreArchive() {
+  const total = archiveMessages.length;
+  if (archiveState.shown >= total) return;
+  const scroller = $('#chatScroll');
+  const beforeH = scroller ? scroller.scrollHeight : 0;
+  const beforeTop = scroller ? scroller.scrollTop : 0;
+  archiveState.shown = Math.min(total, archiveState.shown + ARCHIVE_PAGE_SIZE);
+  renderChat();
+  if (scroller) {
+    scroller.scrollTop = beforeTop + (scroller.scrollHeight - beforeH);
+  }
+}
+
 /** 보관함 열기 — 이미 읽어 둔 게 있으면 다시 요청하지 않고 펼치기만 한다. */
 function requestArchive() {
   if (state.mode !== 'connected') return;
   archiveState.open = true;
+  archiveState.shown = ARCHIVE_PAGE_SIZE;
   if (archiveState.loaded && !archiveState.error) {
     renderChat();
     scrollToArchiveBoundary();
@@ -776,6 +805,112 @@ function buildMessageFragment(items) {
   return frag;
 }
 
+/* ---------- 📦 보관함 제목 목록 (아코디언) ---------- */
+
+let archiveItemSeq = 0;
+
+function archiveStamp(ts) {
+  const d = new Date(ts || 0);
+  if (!ts || Number.isNaN(d.getTime())) return '날짜 없음';
+  const now = new Date();
+  const year = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}.` : '';
+  return `${year}${d.getMonth() + 1}/${d.getDate()} ${igPad2(d.getHours())}:${igPad2(d.getMinutes())}`;
+}
+
+/** 보관함 목록에 보여 줄 한 줄 제목 — 본문 첫 줄을 접어 짧게. */
+function archiveOneLineTitle(text) {
+  const line = String(text || '')
+    .split(/\r?\n/)
+    .map((part) => part.replace(/\s+/g, ' ').trim())
+    .find(Boolean) || '(내용 없음)';
+  return line.length > 90 ? `${line.slice(0, 89)}…` : line;
+}
+
+function buildArchiveItem(msg) {
+  const person = senderInfo(msg.sender);
+  const open = expandedArchiveIds.has(msg.id);
+  const article = document.createElement('article');
+  article.className = `archive-item${open ? ' is-open' : ''}`;
+  article.dataset.archiveItem = msg.id;
+  article.style.setProperty('--mc', person.color);
+
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'archive-item__head';
+  head.dataset.archiveToggle = msg.id;
+  head.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const bodyId = `archiveBody-${++archiveItemSeq}`;
+  head.setAttribute('aria-controls', bodyId);
+
+  const meta = el('span', 'archive-item__meta');
+  meta.appendChild(el('span', 'archive-item__when', archiveStamp(msg.ts)));
+  meta.appendChild(el('span', 'archive-item__who', person.role && msg.sender !== 'kelly' ? `${person.symbol || ''} ${person.name} · ${person.role}`.trim() : `${person.symbol || ''} ${person.name}`.trim()));
+  const title = el('span', 'archive-item__title', archiveOneLineTitle(msg.text));
+  const chev = el('span', 'archive-item__chev', '▾');
+  chev.setAttribute('aria-hidden', 'true');
+  head.append(meta, title, chev);
+  article.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'archive-item__body';
+  body.id = bodyId;
+  body.hidden = !open;
+  const textEl = el('div', 'archive-item__text');
+  appendLinkifiedText(textEl, msg.text);
+  body.appendChild(textEl);
+  article.appendChild(body);
+  return article;
+}
+
+/** 현재 목록에 그려진 보관함 항목이 모두 펼쳐졌는지에 따라 전체 펼치기/접기 버튼 문구를 바꾼다. */
+function archiveShownItems() {
+  const total = archiveMessages.length;
+  const shown = Math.min(archiveState.shown, total);
+  return archiveMessages.slice(total - shown);
+}
+
+function updateArchiveAllToggleLabel() {
+  const btn = $('#archiveAllToggle');
+  if (!btn) return;
+  const visible = archiveShownItems();
+  const allOpen = visible.length > 0 && visible.every((m) => expandedArchiveIds.has(m.id));
+  btn.textContent = allOpen ? '전체 접기' : '전체 펼치기';
+  btn.setAttribute('aria-label', allOpen ? '보관함 항목 모두 접기' : '보관함 항목 모두 펼치기');
+}
+
+/** 보이는 보관함 항목을 전부 펼치거나 접는다. 보던 위치는 그대로 둔다. */
+function toggleAllArchiveItems() {
+  const visible = archiveShownItems();
+  const allOpen = visible.length > 0 && visible.every((m) => expandedArchiveIds.has(m.id));
+  for (const m of visible) {
+    if (allOpen) expandedArchiveIds.delete(m.id);
+    else expandedArchiveIds.add(m.id);
+  }
+  const scroller = $('#chatScroll');
+  const beforeAnchor = $('#chatList .archive-more');
+  const beforeOffset = scroller && beforeAnchor ? beforeAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+  renderChat();
+  const afterAnchor = $('#chatList .archive-more');
+  if (scroller && afterAnchor) {
+    scroller.scrollTop += (afterAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - beforeOffset;
+  }
+}
+
+/** 목록에서 제목을 누르면 그 항목만 아코디언처럼 펼치거나 접는다. */
+function toggleArchiveItemDL(head) {
+  const article = head.closest('.archive-item');
+  if (!article) return;
+  const id = head.dataset.archiveToggle;
+  const willOpen = !expandedArchiveIds.has(id);
+  if (willOpen) expandedArchiveIds.add(id);
+  else expandedArchiveIds.delete(id);
+  article.classList.toggle('is-open', willOpen);
+  head.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  const body = article.querySelector('.archive-item__body');
+  if (body) body.hidden = !willOpen;
+  updateArchiveAllToggleLabel();
+}
+
 function renderChat() {
   const list = $('#chatList');
   const scroller = $('#chatScroll');
@@ -799,7 +934,38 @@ function renderChat() {
         action: { label: '🔄 다시 불러오기', onClick: requestArchive },
       }));
     } else if (archiveMessages.length) {
-      list.appendChild(buildMessageFragment(archiveMessages));
+      // 한 번에 수천 건을 그리지 않도록 최신 50건을 [날짜·시각 · 보낸이 · 한 줄 제목] 목록으로 먼저 보여 준다.
+      const total = archiveMessages.length;
+      const shown = Math.min(archiveState.shown, total);
+      const remaining = total - shown;
+      const visibleArchive = archiveMessages.slice(total - shown);
+      const moreWrap = el('div', 'archive-more');
+      if (remaining > 0) {
+        const addCount = Math.min(ARCHIVE_PAGE_SIZE, remaining);
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.id = 'archiveMoreBtn';
+        moreBtn.className = 'btn btn--soft btn--sm archive-more__btn';
+        moreBtn.textContent = `📜 이전 대화 ${addCount}건 더 보기 (남은 ${remaining}건)`;
+        moreBtn.setAttribute('aria-label', `이전 대화 ${addCount}건 더 보기, 남은 ${remaining}건`);
+        moreBtn.addEventListener('click', showMoreArchive);
+        moreWrap.appendChild(moreBtn);
+      }
+      const allToggle = document.createElement('button');
+      allToggle.type = 'button';
+      allToggle.id = 'archiveAllToggle';
+      allToggle.className = 'btn btn--ghost btn--xs archive-all-toggle';
+      allToggle.dataset.archiveToggleAll = '1';
+      const allOpen = visibleArchive.length > 0 && visibleArchive.every((m) => expandedArchiveIds.has(m.id));
+      allToggle.textContent = allOpen ? '전체 접기' : '전체 펼치기';
+      allToggle.setAttribute('aria-label', allOpen ? '보관함 항목 모두 접기' : '보관함 항목 모두 펼치기');
+      moreWrap.appendChild(allToggle);
+      moreWrap.appendChild(el('span', 'archive-more__info', `전체 ${total}건 중 최신 ${shown}건 · 제목을 누르면 내용이 펼쳐져요`));
+      list.appendChild(moreWrap);
+
+      const archiveList = el('div', 'archive-list');
+      for (const msg of visibleArchive) archiveList.appendChild(buildArchiveItem(msg));
+      list.appendChild(archiveList);
     } else if (archiveState.loaded) {
       list.appendChild(el('p', 'archive-empty', '보관함에 지난 대화가 아직 없어요.'));
     }
@@ -3976,6 +4142,16 @@ function bindEvents() {
   // 📦 지난 대화 보기 — 클릭했을 때만 보관함을 REST로 읽어 위에 펼친다.
   const archiveToggleBtn = $('#archiveToggleBtn');
   if (archiveToggleBtn) archiveToggleBtn.addEventListener('click', toggleArchive);
+
+  // 📦 보관함 목록: 제목을 누르면 그 항목만 펼치고, 전체 펼치기/접기 토글도 처리한다.
+  const chatListEl = $('#chatList');
+  if (chatListEl) {
+    chatListEl.addEventListener('click', (event) => {
+      if (event.target.closest('[data-archive-toggle-all]')) { toggleAllArchiveItems(); return; }
+      const head = event.target.closest('[data-archive-toggle]');
+      if (head) toggleArchiveItemDL(head);
+    });
+  }
 
   // 오류 배너의 '다시 연결'
   const errorRetryBtn = $('#errorRetryBtn');
