@@ -1727,6 +1727,29 @@ textarea:focus-visible {
   color: var(--muted);
 }
 
+/* 서브 타이틀: 현재 진행 내용(회차·단계)을 제목 바로 아래에 작은 강조 줄로 표시 */
+.todo__subtitle {
+  margin: -3px 0 0;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border-left: 3px solid var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-size: 0.76rem;
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.todo--done .todo__subtitle {
+  border-left-color: var(--line-strong);
+  background: var(--glass);
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .todo--has-detail {
   cursor: pointer;
 }

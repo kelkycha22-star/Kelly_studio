@@ -203,7 +203,7 @@ function buildDemoData() {
     ],
     todos: [
       {
-        id: 'demo-t1', title: '주간 일정 정리하기', assignee: 'bibi', status: 'doing', createdAt: now - 3 * 3600000, category: 'life',
+        id: 'demo-t1', title: '주간 일정 정리하기', subtitle: '현재: 화요일 일정 확인 중', assignee: 'bibi', status: 'doing', createdAt: now - 3 * 3600000, category: 'life',
         detail: '월요일 오전: 주간 회의 준비\n화요일: 일정 확인 및 정리\n금요일: 주말 계획 점검',
         links: [{ label: '주간 일정 예시 문서', url: 'https://example.com/kelly-studio/weekly-plan' }],
       },
@@ -218,7 +218,7 @@ function buildDemoData() {
         id: 'demo-t4', title: '[EYE-001] 안경테 후보 비교하고 시착 순서 정하기', assignee: 'bibi', status: 'todo', createdAt: now - 90 * min, category: 'eye',
       },
       {
-        id: 'demo-t5', title: '[IG-001] 릴스 3개 캡션 초안', assignee: 'lucia', status: 'doing', createdAt: now - 50 * min, category: 'ig',
+        id: 'demo-t5', title: '[IG-001] 릴스 3개 캡션 초안', subtitle: '현재: 2번째 장면 자막 맞춤 중', assignee: 'lucia', status: 'doing', createdAt: now - 50 * min, category: 'ig',
         detail: '첫 화면 문장은 한 줄로 짧게, 마지막에 질문 하나 남기기',
       },
     ],
@@ -267,6 +267,7 @@ function snapshotToTodos(val) {
       return {
         id,
         title,
+        subtitle: typeof v.subtitle === 'string' ? v.subtitle.trim().slice(0, 160) : '',
         assignee: typeof v.assignee === 'string' && v.assignee.trim() ? v.assignee.trim().slice(0, 32) : 'kelly',
         status: COLUMNS.some((c) => c.id === v.status) ? v.status : 'todo',
         createdAt: typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? v.createdAt : 0,
@@ -641,6 +642,19 @@ function buildTodoEl(todo, interactive) {
   badge.title = `${category.label} 카테고리`;
 
   $('.todo__title', node).textContent = todo.title;
+
+  // 서브 타이틀(subtitle): 현재 진행 내용을 제목 바로 아래에 한 줄로. 없으면 요소를 지운다.
+  const subtitleText = typeof todo.subtitle === 'string' ? todo.subtitle.trim() : '';
+  const subtitleEl = $('.todo__subtitle', node);
+  if (subtitleEl) {
+    if (subtitleText) {
+      subtitleEl.textContent = subtitleText;
+      subtitleEl.hidden = false;
+    } else {
+      subtitleEl.remove();
+    }
+  }
+
   const assignee = $('.todo__assignee', node);
   assignee.style.setProperty('--mc', person.dot);
   $('.todo__assigneeName', node).textContent = person.name;
@@ -1513,7 +1527,8 @@ function renderStatPanel() {
 
     const summary = document.createElement('span');
     summary.className = 'stat-item__summary';
-    const line = firstLineOf(todo.detail);
+    const sub = typeof todo.subtitle === 'string' ? todo.subtitle.trim() : '';
+    const line = sub || firstLineOf(todo.detail);
     if (line) {
       summary.textContent = line;
     } else {

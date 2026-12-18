@@ -14,7 +14,7 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | --- | --- |
 | **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루시아(뮤즈)`, `제미나이(Gemini)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인) |
 | **사내 채팅방** | Kelly와 네 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 1초 안에 동기화. 메시지 안의 `http(s)://` URL은 새 창 링크로 열림 |
-| **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
+| **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 서브 타이틀(`subtitle`)이 있으면 제목 바로 아래에 현재 진행 내용이 강조 줄로 표시됩니다. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
 | **오늘의 현황** | 상단 요약 칩으로 `진행 중 N` · `완료 N` · `대화 N`을 한눈에 표시 |
 | **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
 
@@ -81,7 +81,7 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 데이터 | 정확한 JSON 경로 | 필드 | 쓰는 곳 |
 | --- | --- | --- | --- |
 | 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
-| 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
+| 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
 | 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 실시간 표시(읽기) |
 
 ```
@@ -92,6 +92,7 @@ studio/
 │   └── ts: number (ms)
 ├── todos/{pushId}
 │   ├── title: string
+│   ├── subtitle?: string
 │   ├── assignee: "kelly" | "bibi" | "claude" | "lucia" | "gemini"
 │   ├── status: "todo" | "doing" | "done"
 │   ├── createdAt: number (ms)
@@ -107,7 +108,7 @@ studio/
 - `messages`는 `ts`, `todos`는 `createdAt` 오름차순으로 표시됩니다.
 - `ts`/`createdAt`이 없으면 0으로 정렬되고 시간은 표시되지 않습니다.
 - 알 수 없는 `sender`/`assignee`도 문자열 그대로 이름으로 표시되며, 알 수 없는 `status`는 `todo`로 취급됩니다.
-- `detail`·`links`는 선택 필드입니다. `links`는 `http://` 또는 `https://` URL만 표시하고, 그 밖의 스킴은 무시합니다. 채팅 메시지 안의 URL도 `http(s)://`만 링크로 만들고, 모든 텍스트는 `textContent`·텍스트 노드로만 그립니다.
+- `detail`·`links`·`subtitle`는 선택 필드입니다. `subtitle`은 카드 제목 바로 아래에 현재 진행 내용(회차·단계)을 작은 강조 줄로 표시하고, `오늘의 현황` 내역의 한 줄 요약으로도 우선 사용합니다(없으면 `detail` 첫 줄). `links`는 `http://` 또는 `https://` URL만 표시하고, 그 밖의 스킴은 무시합니다. 채팅 메시지 안의 URL도 `http(s)://`만 링크로 만들고, 모든 텍스트는 `textContent`·텍스트 노드로만 그립니다.
 - `category`는 선택 필드입니다. 없으면 카드 배지가 제목의 `[EYE-001]`·`[IG-001]`·`스튜디오`/`오피스` 표시로 자동 추론되고, 그 밖에는 `life`(일상 · 기타)로 표시됩니다. 알 수 없는 값도 같은 방식으로 추론합니다.
 
 ### 초기 데이터 시드 예시
