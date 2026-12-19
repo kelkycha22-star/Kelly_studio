@@ -1799,7 +1799,7 @@ const poll = {
   busy: false,
   queue: [],
   gen: -1,
-  lastAt: {},
+  ticks: 0,
 };
 
 function stopPolling() {
@@ -1809,6 +1809,7 @@ function stopPolling() {
   }
   poll.queue.length = 0;
   poll.gen = -1;
+  poll.ticks = 0;
 }
 
 /** hidden: 폴링 타이머와 대기열을 완전히 비운다(배터리·소켓 낭비 방지). 복귀 시 resumePolling + handleResume이 즉시 갱신한다. */
@@ -1844,13 +1845,12 @@ function pollKeysForActiveTab() {
 function pollTick(gen) {
   if (state.mode !== 'connected' || gen !== rt.gen) return;
   if (document.visibilityState === 'hidden') return;
-  const now = Date.now();
-  const due = [];
-  for (const key of pollKeysForActiveTab()) {
-    const item = POLL_ITEMS[key];
-    const interval = item.core ? CORE_POLL_INTERVAL_MS : LIST_POLL_INTERVAL_MS;
-    if (now - (poll.lastAt[key] || 0) >= interval - 400) due.push(key);
-  }
+  poll.ticks += 1;
+  // 핵심 데이터(messages · claude_logs · ig_calendar)는 매 틱(5초),
+  // 가벼운 목록(todos · members)은 3틱(15초 = LIST_POLL_INTERVAL_MS)마다 순서대로 읽는다.
+  const listEveryTicks = Math.max(1, Math.round(LIST_POLL_INTERVAL_MS / CORE_POLL_INTERVAL_MS));
+  const includeLists = poll.ticks % listEveryTicks === 0;
+  const due = pollKeysForActiveTab().filter((key) => POLL_ITEMS[key].core || includeLists);
   if (due.length) enqueuePoll(due, gen);
 }
 
@@ -1891,7 +1891,6 @@ async function pollKey(key, gen, options = {}) {
   try {
     const val = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS });
     if (state.mode !== 'connected' || gen !== rt.gen) return false;
-    poll.lastAt[key] = Date.now();
     item.apply(val);
     markPollHealthy();
     return true;
@@ -1903,7 +1902,6 @@ async function pollKey(key, gen, options = {}) {
       const silent = noteTransientFailure(err);
       if (silent) {
         // 일시 실패 1회: 그 항목만 잠시 뒤 조용히 한 번 더 읽는다.
-        poll.lastAt[key] = 0;
         setTimeout(() => {
           if (state.mode === 'connected' && gen === rt.gen && document.visibilityState !== 'hidden' && conn.connected) {
             enqueuePoll([key], gen, { front: true });
@@ -1939,7 +1937,6 @@ function markPollHealthy() {
 function refreshNow(key, options = {}) {
   if (state.mode !== 'connected' || !POLL_ITEMS[key]) return Promise.resolve(false);
   const gen = rt.gen;
-  poll.lastAt[key] = 0;
   if (options.await) return pollKey(key, gen, { silent: options.silent === true });
   enqueuePoll([key], gen, { front: true });
   return Promise.resolve(true);
@@ -1948,9 +1945,7 @@ function refreshNow(key, options = {}) {
 /** 화면 복귀 시 모든 목록을 순차로 즉시 한 번씩 최신화한다. */
 function refreshAllNow() {
   if (state.mode !== 'connected') return;
-  const gen = rt.gen;
-  for (const key of Object.keys(POLL_ITEMS)) poll.lastAt[key] = 0;
-  enqueuePoll(pollKeysForActiveTab(), gen, { front: true });
+  enqueuePoll(pollKeysForActiveTab(), rt.gen, { front: true });
 }
 
 /** 탭 전환 직후: 그 탭이 보는 앞쪽 두 항목을 즉시 다시 읽는다. */
@@ -1958,7 +1953,6 @@ function refreshActiveTabNow() {
   if (state.mode !== 'connected') return;
   const order = TAB_POLL_ORDER[state.activeTab] || TAB_POLL_ORDER.chat;
   const keys = order.slice(0, 2).filter((key) => POLL_ITEMS[key]);
-  for (const key of keys) poll.lastAt[key] = 0;
   enqueuePoll(keys, rt.gen, { front: true });
 }
 
