@@ -11,7 +11,7 @@
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v23';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -24,10 +24,14 @@ const PASSCODE_HASH = '6430de492fbf7a18bf4c5945587f58e35c9d8286e99aef3de16df9229
 
 const DB_ROOT = 'studio';
 const ARCHIVE_PATH = `${DB_ROOT}/messages_archive`;
-const CONNECT_TIMEOUT_MS = 12000;
-const READ_TIMEOUT_MS = 15000;   // 읽기(GET) 응답 상한 — 모바일에서 응답이 없으면 끊는다
-const WRITE_TIMEOUT_MS = 8000;   // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 오래 갇히지 않게(8초)
+const CONNECT_TIMEOUT_MS = 19000; // 초기 연결 안전망 — 읽기 타임아웃(18초)이 먼저 오류를 내도록 그보다 살짝 길게
+const READ_TIMEOUT_MS = 18000;   // 읽기(GET)·SSE 초기 시드 응답 상한 — 모바일 네트워크 전환을 견디게 18초
+const WRITE_TIMEOUT_MS = 16000;  // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 오래 갇히지 않게 16초
 const HARD_TIMEOUT_GRACE_MS = 500; // AbortController가 지연돼도 finally가 반드시 실행되게 하는 하드 타임아웃 여유
+const POLL_READ_TIMEOUT_MS = 16000; // 30초 폴링(todos·members) 읽기 상한
+const WRITE_RETRY_DELAY_MS = 700;  // 쓰기 네트워크 순단 시 1회 자동 재시도 전 대기
+const RESUME_RETRY_DELAY_MS = 1500; // 화면 복귀·네트워크 복구 뒤 조용한 재시도 간격
+const RECONNECT_DELAY_MS = 8000;   // 계속 실패할 때 다음 자동 재연결 간격
 const POLL_INTERVAL_MS = 30000;  // 상시 SSE 대신 REST 폴링으로 최신화하는 목록(todos·members) 주기
 
 
@@ -1537,15 +1541,16 @@ function recomputeConn() {
     applyConn('connected');
     return;
   }
-  if (!conn.everConnected) {
-    if (conn.timedOut) {
-      applyConn('error', 'Firebase에 연결하지 못했어요. 주소와 인터넷 연결, Firebase 규칙을 확인해 주세요.');
-    } else {
-      applyConn('connecting');
-    }
+  if (conn.everConnected) {
+    // 한 번이라도 연결된 적이 있으면 일시 끊김은 오류 배너 대신 '재연결 중…'으로 둔다.
+    applyConn('reconnecting');
     return;
   }
-  applyConn('reconnecting');
+  if (conn.timedOut) {
+    applyConn('error', 'Firebase에 연결하지 못했어요. 주소와 인터넷 연결, Firebase 규칙을 확인해 주세요.');
+  } else {
+    applyConn('connecting');
+  }
 }
 
 /* ---------- 패스코드 잠금 (SHA-256) ---------- */
@@ -1637,7 +1642,7 @@ class DbError extends Error {
   constructor(kind, message) {
     super(message);
     this.name = 'DbError';
-    this.kind = kind; // 'locked' | 'permission' | 'network' | 'other'
+    this.kind = kind; // 'locked' | 'permission' | 'network' | 'timeout' | 'other'
   }
 }
 
@@ -1652,10 +1657,31 @@ function dbUrl(path) {
 
 // Firebase Auth 토큰 없이 공개 REST 요청을 보낸다(루시아 연동 때문에 /studio는 공개 규칙).
 // 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
-// AbortController 타임아웃(읽기 15초, 쓰기/전송 8초) + Promise.race 하드 타임아웃 안전망을 둔다.
-// AbortController가 지연돼도 하드 타임아웃(쓰기 8.5초)에 반드시 finally가 실행돼
+// AbortController 타임아웃(읽기 18초, 쓰기/전송 16초) + Promise.race 하드 타임아웃 안전망을 둔다.
+// AbortController가 지연돼도 하드 타임아웃(쓰기 16.5초)에 반드시 finally가 실행돼
 // '전송 중...' 버튼이 풀리고 에러 토스트가 뜬다.
+// 쓰기(POST·PATCH·PUT·DELETE)가 네트워크 순단(network)으로 실패하면 짧게 1회 자동 재시도한 뒤,
+// 그래도 실패할 때만 오류 토스트가 뜬다. (타임아웃은 이미 서버에 닿았을 수 있어 중복 저장을 막으려 재시도하지 않는다.)
 async function dbFetch(path, options = {}) {
+  if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
+  const method = options.method || 'GET';
+  const isRead = method === 'GET';
+  const maxAttempts = isRead || options.retry === false ? 1 : 2;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await dbFetchAttempt(path, options);
+    } catch (err) {
+      const canRetry = attempt + 1 < maxAttempts && err && err.kind === 'network';
+      if (!canRetry) throw err;
+      await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_DELAY_MS));
+    }
+  }
+  // 여기에는 도달하지 않지만(마지막 시도는 위에서 throw) 방어적으로 둔다.
+  return dbFetchAttempt(path, options);
+}
+
+async function dbFetchAttempt(path, options = {}) {
   if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
 
   const method = options.method || 'GET';
@@ -1804,7 +1830,7 @@ async function refreshPolledLists(options = {}) {
       let firstError = null;
 
       try {
-        const todosVal = await dbFetch(`${DB_ROOT}/todos`, { timeoutMs: 10000 });
+        const todosVal = await dbFetch(`${DB_ROOT}/todos`, { timeoutMs: POLL_READ_TIMEOUT_MS });
         if (state.mode !== 'connected' || gen !== rt.gen) return;
         todos = snapshotToTodos(todosVal);
         loaded.todos = true;
@@ -1815,7 +1841,7 @@ async function refreshPolledLists(options = {}) {
       }
 
       try {
-        const membersVal = await dbFetch(`${DB_ROOT}/members`, { timeoutMs: 10000 });
+        const membersVal = await dbFetch(`${DB_ROOT}/members`, { timeoutMs: POLL_READ_TIMEOUT_MS });
         if (state.mode !== 'connected' || gen !== rt.gen) return;
         memberData = snapshotToMembers(membersVal);
         loaded.members = true;
@@ -1837,7 +1863,9 @@ async function refreshPolledLists(options = {}) {
 function markStreamOpen() {
   conn.connected = true;
   conn.everConnected = true;
+  conn.permError = ''; // 정상 응답이 오면 오류 배너·팀원 카드 '연결 오류'를 즉시 해제한다
   conn.timedOut = false;
+  transientFailStreak = 0;
   if (conn.timer) {
     clearTimeout(conn.timer);
     conn.timer = null;
@@ -1878,6 +1906,9 @@ async function startStream(path, onValue, gen) {
   const seed = await dbFetch(path);
   if (closed || gen !== rt.gen) return;
   local.tree = seed && typeof seed === 'object' ? seed : null;
+  // 초기 GET이 정상 응답했으므로 SSE가 열리기를 기다리지 않고 바로 정상 상태로 본다.
+  // (기존 오류 배너와 팀원 카드 '연결 오류'가 이 시점에 즉시 해제된다.)
+  markStreamOpen();
   emit();
 
   const open = () => {
@@ -1915,11 +1946,17 @@ async function startStream(path, onValue, gen) {
 }
 
 let reconnectTimer = null;
-function scheduleReconnect(delay = 8000) {
+let transientFailStreak = 0; // 연속된 일시 끊김 횟수 — 오류 배너를 띄우기 전에 조용히 재시도하는 데 쓴다
+
+function isTransientError(err) {
+  return !err || err.kind === 'network' || err.kind === 'timeout';
+}
+
+function scheduleReconnect(delay = RECONNECT_DELAY_MS) {
   if (reconnectTimer || state.mode !== 'connected') return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    if (state.mode === 'connected') connectRealtime();
+    if (state.mode === 'connected') connectRealtime({ fromRetry: true });
   }, delay);
 }
 
@@ -1929,7 +1966,7 @@ function streamsOpen() {
   return rt.streams.every((s) => (typeof s.isOpen === 'function' ? s.isOpen() : true));
 }
 
-/** visibilitychange·online 때 connectRealtime()을 다시 시도해야 하는 상태인지 본다. */
+/** visibilitychange·focus·online 때 connectRealtime()을 다시 시도해야 하는 상태인지 본다. */
 function shouldAutoReconnect() {
   if (state.mode !== 'connected') return false;
   if (state.conn === 'error') return true;
@@ -1938,10 +1975,30 @@ function shouldAutoReconnect() {
   return !streamsOpen();
 }
 
+/**
+ * 일시적인 네트워크 끊김(백그라운드 복귀·네트워크 전환)을 처리한다.
+ * 곧바로 오류 배너를 띄우지 않고 한두 번 조용히 더 시도한 뒤, 계속 실패할 때만 오류를 보여 준다.
+ */
+function noteTransientFailure(err) {
+  transientFailStreak += 1;
+  conn.connected = false;
+  if (transientFailStreak <= (conn.everConnected ? 2 : 1)) {
+    conn.permError = '';
+    conn.timedOut = false;
+    recomputeConn(); // 이미 연결된 적이 있으면 '재연결 중…' (배너 숨김)
+    scheduleReconnect(transientFailStreak === 1 ? RESUME_RETRY_DELAY_MS : RECONNECT_DELAY_MS);
+    return;
+  }
+  conn.timedOut = true;
+  conn.permError = (err && err.message) || 'Firebase에 연결하지 못했어요. 주소와 인터넷 연결, Firebase 규칙을 확인해 주세요.';
+  recomputeConn();
+  scheduleReconnect(RECONNECT_DELAY_MS);
+}
+
 /** 🔄 다시 연결 버튼: 즉시 새 연결을 맺는다. */
 function retryConnect() {
   if (state.mode !== 'connected') return;
-  connectRealtime();
+  connectRealtime({ resume: true });
   toast('Firebase에 다시 연결하고 있어요…');
 }
 
@@ -1956,9 +2013,13 @@ async function handleStreamProblem(gen) {
     scheduleReconnect(1500);
   } catch (err) {
     if (gen !== rt.gen) return;
+    if (err && err.kind === 'locked') return;
+    if (isTransientError(err)) {
+      noteTransientFailure(err);
+      return;
+    }
     conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
     recomputeConn();
-    if (err && (err.kind === 'network' || err.kind === 'timeout')) scheduleReconnect();
   } finally {
     streamProbeBusy = false;
   }
@@ -1967,18 +2028,26 @@ async function handleStreamProblem(gen) {
 function armConnectTimeout(gen) {
   conn.timer = setTimeout(() => {
     if (gen !== rt.gen) return;
-    if (!conn.everConnected) {
+    if (!conn.everConnected && !conn.connected) {
       conn.timedOut = true;
       recomputeConn();
     }
   }, CONNECT_TIMEOUT_MS);
 }
 
-async function connectRealtime() {
+async function connectRealtime(options = {}) {
+  const resume = options.resume === true;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   const gen = ++rt.gen;
   closeStreams();
+  const keepEverConnected = conn.everConnected;
+  const prevPermError = conn.permError;
   resetConn();
+  conn.everConnected = keepEverConnected; // 한 번 연결된 적이 있으면 '재연결 중…' 상태를 유지한다
+  // 백그라운드 복귀·네트워크 전환(resume)이면 기존 오류 배너를 내리고 조용히 다시 맺어 본다.
+  // 자동 재시도(fromRetry) 중에는 이미 떠 있는 오류 배너를 깜박이지 않게 그대로 둔다(성공 시 markStreamOpen이 해제).
+  conn.permError = resume ? '' : prevPermError;
+  if (resume) transientFailStreak = 0;
   recomputeConn();
   armConnectTimeout(gen);
 
@@ -2007,10 +2076,35 @@ async function connectRealtime() {
     if (gen !== rt.gen) return;
     if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
     if (err && err.kind === 'locked') return;
+    if (isTransientError(err)) {
+      noteTransientFailure(err);
+      return;
+    }
     conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
     recomputeConn();
-    if (!err || err.kind === 'network' || err.kind === 'timeout') scheduleReconnect();
   }
+}
+
+let lastResumeAt = 0;
+let hiddenAt = 0;
+/**
+ * 모바일 앱 전환 후 복귀(visible·focus·online) 처리.
+ * 기존 오류 상태이거나 SSE가 끊겼거나 한동안 백그라운드에 있었으면,
+ * 오류 배너를 띄워 두기 전에 조용히 재연결(초기 GET 재조회 + SSE 재구독)한다.
+ */
+function handleResume(force = false) {
+  if (state.mode !== 'connected') return;
+  if (document.visibilityState === 'hidden') return;
+  const now = Date.now();
+  if (!force && now - lastResumeAt < 800) return; // visible와 focus가 겹쳐 불려도 한 번만
+  lastResumeAt = now;
+  const longHidden = hiddenAt > 0 && now - hiddenAt >= 15000;
+  hiddenAt = 0;
+  if (force || longHidden || shouldAutoReconnect()) {
+    connectRealtime({ resume: true });
+    return;
+  }
+  refreshPolledLists();
 }
 
 /* ---------- 모드 전환 ---------- */
@@ -4462,25 +4556,18 @@ function bindEvents() {
   const errorRetryBtn = $('#errorRetryBtn');
   if (errorRetryBtn) errorRetryBtn.addEventListener('click', retryConnect);
 
-  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 다시 맺고,
+  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 조용히 다시 맺고,
   // SSE가 살아 있으면 폴링 목록(todos·members)만 즉시 최신화한다.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
-    if (state.mode !== 'connected') return;
-    if (shouldAutoReconnect()) {
-      connectRealtime();
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
       return;
     }
-    refreshPolledLists();
+    if (document.visibilityState === 'visible') handleResume(false);
   });
-  window.addEventListener('online', () => {
-    if (state.mode !== 'connected') return;
-    if (shouldAutoReconnect()) {
-      connectRealtime();
-      return;
-    }
-    refreshPolledLists();
-  });
+  window.addEventListener('focus', () => handleResume(false));
+  window.addEventListener('online', () => handleResume(true)); // 네트워크 전환 직후에는 스트림을 새로 맺는다
+  window.addEventListener('pageshow', (event) => { if (event.persisted) handleResume(true); });
 
   // 할일 추가
   const todoForm = $('#todoForm');
