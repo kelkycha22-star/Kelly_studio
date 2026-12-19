@@ -15,9 +15,12 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루시아(뮤즈)`, `제미나이(Gemini)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인). 모바일(≤760px)에서는 4명 카드가 헤더·탭과 함께 한 화면(390×844)에 모두 들어오도록 가로 스크롤 대신 **2열 컴팩트 그리드**로 표시합니다(v20) |
 | **사내 채팅방** | Kelly와 네 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 1초 안에 동기화. 메시지 안의 `http(s)://` URL은 새 창 링크로 열림. 평소에는 최신 대화(`/studio/messages`)만 실시간으로 보고, 그 이전 대화는 상단 **`📦 지난 대화 보기`** 버튼을 눌렀을 때만 `/studio/messages_archive`를 REST로 한 번 읽어 위에 펼쳐 보여 줍니다 |
 | **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 서브 타이틀(`subtitle`)이 있으면 제목 바로 아래에 현재 진행 내용이 강조 줄로 표시됩니다. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
+| **🤖 클로드** | 피클과 클로드가 주고받은 대화만 모아 보는 전용 탭(`#claude`, v21). Firebase `/studio/claude_logs`를 실시간(SSE) 구독해 시간순(`ts` 오름차순)으로 톡방 형태 말풍선으로 보여 줍니다. 말풍선마다 발신자(피클/클로드/Kelly)·주제(`topic`)·시각이 표시되고, `status: "pending"`인 메시지에는 작은 **⏳ 전달 대기** 배지가 붙습니다. 하단 입력창에서 **클로드에게 보낼 내용**을 보내면 `{sender: "kelly", author: "Kelly", role: "Owner", text, status: "pending", ts}`로 `/studio/claude_logs`에 저장됩니다 |
 | **📅 인스타** | 모리나(`@mymorinalove`) 발행 달력(`#insta`). 월 이동(`◀ 2026년 12월 ▶`), 축 필터(전체 / ① 폰·AI·고정비 / ② 생활 돈 / ⑤ 공감), 상태별 요약 카운트(발행완료·업로드대기·검수중·제작중·기획), 날짜 칸의 일정 칩(축 색 + 포맷 + 제목). 칩/날짜를 누르면 상세 패널에 제목·축·포맷·추천 시각·훅·실전 지혜·근거·상태가 보이고, 그 아래에서 **팀원 의견(댓글)** 과 **수정 이력(누가·언제·무엇을·왜)** 을 확인·등록하고 **일정을 수정**할 수 있습니다. 모바일(≤760px)에서는 달력 칸이 점 표시로 줄고 아래 '이번 달 일정 목록'이 함께 보입니다 |
 | **오늘의 현황** | 상단 요약 칩으로 `진행 중 N` · `완료 N` · `대화 N`을 한눈에 표시 |
 | **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
+
+> **v21**: 상단 탭이 `사내 채팅방 · 할일 보드 · 📅 인스타 · 🤖 클로드 · 연동 설정` 5개가 되면서, 모바일(≤760px) 탭바는 글자·패딩을 줄인 컴팩트 배치(필요 시 가로 스크롤)로 390px 폭에서도 겹침·잘림이 없습니다.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
@@ -88,6 +91,7 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
 | 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
+| 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(실시간 SSE) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
 
 ```
 studio/

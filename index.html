@@ -28,7 +28,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="styles.css?v=20">
+  <link rel="stylesheet" href="styles.css?v=21">
 </head>
 <body>
   <header class="topbar">
@@ -38,7 +38,7 @@
         <div class="brand__text">
           <div class="brand__title">
             <h1>Kelly 스튜디오</h1>
-            <span class="brand__ver" id="appVersionBadge" title="현재 버전">v20</span>
+            <span class="brand__ver" id="appVersionBadge" title="현재 버전">v21</span>
           </div>
           <p>1인 AI 오피스</p>
         </div>
@@ -144,6 +144,10 @@
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.6"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13.5h2M14 13.5h2M8 17h2"/></svg>
         <span>📅 인스타</span>
       </button>
+      <button type="button" class="tab" role="tab" id="tab-claude" aria-selected="false" aria-controls="panel-claude" data-tab="claude" tabindex="-1">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="3.4"/><path d="M12 4v4M8.5 13h.01M15.5 13h.01M9 19l-.6 2M15 19l.6 2"/></svg>
+        <span>🤖 클로드</span>
+      </button>
       <button type="button" class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" data-tab="settings" tabindex="-1">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
         <span>연동 설정</span>
@@ -238,6 +242,29 @@
         <button type="button" id="igMonthListToggle" class="btn btn--ghost btn--sm" aria-expanded="false" aria-controls="igList" hidden>📋 이번 달 전체 목록 보기</button>
       </div>
       <div id="igList" class="ig-list" aria-label="이번 달 전체 일정 목록" hidden></div>
+    </section>
+
+    <!-- 🤖 클로드 전용 대화 -->
+    <section id="panel-claude" class="panel" role="tabpanel" aria-labelledby="tab-claude" hidden>
+      <div class="card claude-card">
+        <div class="claude-head">
+          <div class="claude-head__text">
+            <h2 class="claude-head__title">피클 · 클로드 대화</h2>
+            <p class="claude-head__desc">피클과 클로드가 주고받은 대화만 따로 모아 보여요. 아래 입력창에서는 클로드에게 보낼 내용을 남길 수 있어요.</p>
+          </div>
+          <span id="claudeCount" class="claude-count">0건</span>
+        </div>
+        <div id="claudeScroll" class="claude-scroll" tabindex="0" aria-label="클로드 대화 내용">
+          <div id="claudeList" class="claude-list"></div>
+        </div>
+        <form id="claudeForm" class="claude-composer" autocomplete="off">
+          <label class="sr-only" for="claudeInput">클로드에게 보낼 내용</label>
+          <input id="claudeInput" class="input" type="text" maxlength="500" enterkeyhint="send" placeholder="클로드에게 보낼 내용 입력...">
+          <button id="claudeSend" class="btn btn--primary" type="submit">보내기</button>
+        </form>
+        <p id="claudeHint" class="hint claude-hint" hidden>데모 모드예요. <button type="button" class="link-btn" data-goto="settings">연동 설정</button>에서 Firebase DB 주소를 저장하면 클로드에게 메시지를 보낼 수 있어요.</p>
+        <p class="claude-note">대화 기록은 실시간으로 업데이트돼요 · 보낸 메시지는 클로드가 읽기 전까지 <strong>전달 대기</strong>로 표시돼요.</p>
+      </div>
     </section>
 
     <!-- 연동 설정 -->
@@ -407,6 +434,21 @@
     </article>
   </template>
 
+  <template id="tpl-claude-msg">
+    <article class="cmsg">
+      <div class="cmsg__avatar" aria-hidden="true"></div>
+      <div class="cmsg__content">
+        <div class="cmsg__meta">
+          <span class="cmsg__name"></span>
+          <span class="cmsg__topic" hidden></span>
+          <time class="cmsg__time"></time>
+        </div>
+        <div class="cmsg__bubble"></div>
+        <span class="cmsg__status" hidden>⏳ 전달 대기</span>
+      </div>
+    </article>
+  </template>
+
   <template id="tpl-todo">
     <article class="todo">
       <span class="todo__badge"></span>
@@ -428,6 +470,6 @@
     </article>
   </template>
 
-  <script type="module" src="app.js?v=20"></script>
+  <script type="module" src="app.js?v=21"></script>
 </body>
 </html>

@@ -11,7 +11,7 @@
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v20';
+const APP_VERSION = 'v21';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -237,14 +237,17 @@ const state = {
 };
 
 let messages = [];
+let claudeLogs = [];
 let todos = [];
 let memberData = {};
 let igCalendar = [];
-let loaded = { messages: false, todos: false, members: false, ig: false };
+let loaded = { messages: false, todos: false, members: false, ig: false, claude: false };
 let igEditCtx = null; // { id, expectedUpdatedAt }
 
 // 채팅 전송이 끝나기 전에 같은 폼이 다시 제출되는 것을 막는 가드(중복 전송 방지).
 let isSendingChat = false;
+// 🤖 클로드 탭 메시지 전송 가드(중복 전송 방지).
+let isSendingClaude = false;
 
 // 📦 지난 대화 보관함: 평소에는 /studio/messages(최신 50건)만 실시간으로 보고,
 // 보관함(/studio/messages_archive)은 버튼을 눌렀을 때만 REST로 한 번 읽는다.
@@ -314,6 +317,11 @@ function buildDemoData() {
       },
     ],
     igCalendar: buildDemoIgCalendar(now),
+    claudeLogs: [
+      { id: 'demo-c1', sender: 'bibi', author: '피클', topic: '연결 테스트', text: '안녕 클로드, 피클이야. 연결 테스트 중이니 1줄로만 짧게 인사해 줘.', ts: now - 26 * min },
+      { id: 'demo-c2', sender: 'claude', author: '클로드', topic: '연결 테스트', text: '안녕, 피클! 연결 잘 됐어요 👋', ts: now - 25 * min },
+      { id: 'demo-c3', sender: 'kelly', author: 'Kelly', role: 'Owner', text: '둘 다 반가워요. 이 탭에서 피클과 클로드 대화를 따로 볼 수 있네요.', status: 'pending', ts: now - 12 * min },
+    ],
   };
 }
 
@@ -384,6 +392,29 @@ function sanitizeTodoLinks(raw) {
     if (out.length >= 10) break;
   }
   return out;
+}
+
+function snapshotToClaudeLogs(val) {
+  if (!val) return [];
+  const entries = Array.isArray(val)
+    ? val.map((v, i) => [String(v && v.id ? v.id : `claude-${i}`), v])
+    : Object.entries(val);
+  return entries
+    .filter(([, v]) => v && typeof v === 'object' && typeof v.text === 'string' && v.text.trim() !== '')
+    .map(([id, v]) => {
+      const sender = typeof v.sender === 'string' && v.sender.trim() ? v.sender.trim().slice(0, 32).toLowerCase() : 'unknown';
+      const fallbackAuthor = sender === 'claude' ? '클로드' : sender === 'bibi' ? '피클' : sender === 'kelly' ? 'Kelly' : '알 수 없음';
+      return {
+        id,
+        sender,
+        author: typeof v.author === 'string' && v.author.trim() ? v.author.trim().slice(0, 40) : fallbackAuthor,
+        topic: typeof v.topic === 'string' ? v.topic.trim().slice(0, 80) : '',
+        text: String(v.text).slice(0, 4000),
+        status: typeof v.status === 'string' ? v.status.trim().slice(0, 24) : '',
+        ts: typeof v.ts === 'number' && Number.isFinite(v.ts) ? v.ts : 0,
+      };
+    })
+    .sort((a, b) => (a.ts - b.ts) || a.id.localeCompare(b.id));
 }
 
 function snapshotToTodos(val) {
@@ -1011,6 +1042,106 @@ function renderChat() {
   }
 }
 
+/* ---------- 🤖 클로드 전용 대화 탭 ---------- */
+
+function scrollClaudeToBottom() {
+  const scroller = $('#claudeScroll');
+  if (!scroller) return;
+  scroller.scrollTop = scroller.scrollHeight;
+}
+
+/** 클로드 탭 말풍선 한 개 — 피클/클로드는 왼쪽, Kelly(나)는 오른쪽 정렬 */
+function buildClaudeMessageEl(msg) {
+  const person = senderInfo(msg.sender);
+  const isOwn = msg.sender === 'kelly';
+  const node = $('#tpl-claude-msg').content.firstElementChild.cloneNode(true);
+  if (isOwn) node.classList.add('cmsg--own');
+  if (msg.sender) node.classList.add(`cmsg--${msg.sender.replace(/[^a-z0-9_-]/gi, '')}`);
+  node.style.setProperty('--mc', person.color);
+  node.style.setProperty('--mc2', person.color2);
+
+  $('.cmsg__avatar', node).textContent = person.symbol || person.short;
+  // 표시 이름: Kelly는 항상 Kelly, 피클/클로드는 로그의 author(없으면 기본 이름)
+  const displayName = isOwn ? 'Kelly' : (msg.author || person.role || person.name);
+  $('.cmsg__name', node).textContent = displayName;
+
+  const topicEl = $('.cmsg__topic', node);
+  if (msg.topic) {
+    topicEl.textContent = msg.topic;
+    topicEl.title = `주제: ${msg.topic}`;
+    topicEl.hidden = false;
+  } else {
+    topicEl.remove();
+  }
+
+  $('.cmsg__time', node).textContent = formatTime(msg.ts);
+  const bubble = $('.cmsg__bubble', node);
+  bubble.replaceChildren();
+  appendLinkifiedText(bubble, msg.text);
+
+  const statusEl = $('.cmsg__status', node);
+  if (msg.status === 'pending') statusEl.hidden = false;
+  else statusEl.remove();
+  return node;
+}
+
+function renderClaudeLogs() {
+  const list = $('#claudeList');
+  const scroller = $('#claudeScroll');
+  if (!list || !scroller) return;
+
+  const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  const firstRender = !list.dataset.rendered;
+  list.replaceChildren();
+
+  let items;
+  if (state.mode === 'demo') {
+    items = claudeLogs;
+  } else {
+    items = loaded.claude ? claudeLogs : null;
+  }
+
+  if (items === null) {
+    if (state.conn === 'error') {
+      list.appendChild(emptyState({
+        title: '클로드 대화를 불러오지 못했어요',
+        desc: '연동 설정에서 Firebase 주소와 규칙을 확인한 뒤 다시 연결해 주세요.',
+        icon: 'chat',
+        action: { label: '🔄 다시 연결', onClick: retryConnect },
+      }));
+    } else {
+      list.appendChild(emptyState({ title: '클로드 대화를 불러오는 중…', desc: '잠시만 기다려 주세요.', loading: true }));
+    }
+  } else if (items.length === 0) {
+    list.appendChild(emptyState({
+      title: '아직 클로드 대화가 없어요',
+      desc: '아래 입력창에서 클로드에게 첫 메시지를 남겨 보세요.',
+      icon: 'chat',
+    }));
+  } else {
+    const frag = document.createDocumentFragment();
+    let lastDay = '';
+    for (const msg of items) {
+      const key = dayKeyOf(msg.ts);
+      if (key !== lastDay) {
+        const divider = el('div', 'day-divider');
+        divider.appendChild(el('span', '', dayLabelOf(msg.ts)));
+        frag.appendChild(divider);
+        lastDay = key;
+      }
+      frag.appendChild(buildClaudeMessageEl(msg));
+    }
+    list.appendChild(frag);
+  }
+
+  list.dataset.rendered = '1';
+  const countEl = $('#claudeCount');
+  if (countEl) countEl.textContent = items ? `${items.length}건` : '…';
+  if (firstRender || nearBottom) {
+    requestAnimationFrame(scrollClaudeToBottom);
+  }
+}
+
 /* ---------- 배경 스킨 ---------- */
 
 function applySkin(rawId, options = {}) {
@@ -1387,6 +1518,7 @@ function applyConn(status, message = '') {
   // 오류 카드 ↔ 로딩 카드가 연결 상태 변화(다시 연결 등)에 바로 바뀌도록, 아직 못 읽은 목록은 항상 다시 그린다.
   if (!loaded.messages) renderChat();
   if (!loaded.todos) renderTodo();
+  if (!loaded.claude) renderClaudeLogs();
 }
 
 function recomputeConn() {
@@ -1774,6 +1906,11 @@ async function connectRealtime() {
         loaded.ig = true;
         renderInsta();
       }, gen),
+      startStream(`${DB_ROOT}/claude_logs`, (val) => {
+        claudeLogs = snapshotToClaudeLogs(val);
+        loaded.claude = true;
+        renderClaudeLogs();
+      }, gen),
     ]);
   } catch (err) {
     if (gen !== rt.gen) return;
@@ -1858,6 +1995,13 @@ function updateModeUi() {
     if (node) node.disabled = !connected;
   }
 
+  for (const id of ['claudeInput', 'claudeSend']) {
+    const node = document.getElementById(id);
+    if (node) node.disabled = !connected;
+  }
+  const claudeHint = $('#claudeHint');
+  if (claudeHint) claudeHint.hidden = connected;
+
   const disconnectBtn = $('#fbDisconnectBtn');
   if (disconnectBtn) disconnectBtn.hidden = !(connected && state.fbUrl);
 
@@ -1870,6 +2014,7 @@ function renderAll() {
   renderChat();
   renderTodo();
   renderInsta();
+  renderClaudeLogs();
 }
 
 function setLockedChrome(locked) {
@@ -1887,10 +2032,11 @@ function showLockScreen(message = '') {
   resetArchiveState();
 
   messages = [];
+  claudeLogs = [];
   todos = [];
   memberData = {};
   igCalendar = [];
-  loaded = { messages: false, todos: false, members: false, ig: false };
+  loaded = { messages: false, todos: false, members: false, ig: false, claude: false };
   state.igSelectedId = null;
   state.igDay = null;
   state.igFilterMode = 'day';
@@ -1951,10 +2097,11 @@ function enterStudio() {
     state.mode = 'connected';
     setLockedChrome(false);
     messages = [];
+    claudeLogs = [];
     todos = [];
     memberData = {};
     igCalendar = [];
-    loaded = { messages: false, todos: false, members: false, ig: false };
+    loaded = { messages: false, todos: false, members: false, ig: false, claude: false };
     resetArchiveState();
     if (state.activeTab === 'locked') state.activeTab = 'chat';
     updateModeUi();
@@ -1975,10 +2122,11 @@ function enterDemoMode() {
 
   const demo = buildDemoData();
   messages = demo.messages;
+  claudeLogs = snapshotToClaudeLogs(demo.claudeLogs || []);
   todos = demo.todos;
   igCalendar = snapshotToIgCalendar(Object.fromEntries((demo.igCalendar || []).map((it) => [it.id, it])));
   memberData = {};
-  loaded = { messages: true, todos: true, members: true, ig: true };
+  loaded = { messages: true, todos: true, members: true, ig: true, claude: true };
   updateModeUi();
   renderAll();
   applyConn('demo');
@@ -2016,7 +2164,7 @@ function normalizeDbUrl(input) {
 
 /* ---------- 탭 ---------- */
 
-const TAB_NAMES = ['chat', 'todo', 'insta', 'settings'];
+const TAB_NAMES = ['chat', 'todo', 'insta', 'claude', 'settings'];
 
 function setActiveTab(name, options = {}) {
   const { focus = false, updateHash = true } = options;
@@ -2041,6 +2189,10 @@ function setActiveTab(name, options = {}) {
   }
   if (tabName === 'insta') {
     renderInsta();
+  }
+  if (tabName === 'claude') {
+    renderClaudeLogs();
+    requestAnimationFrame(scrollClaudeToBottom);
   }
   if (focus) {
     const activeBtn = $(`.tab[data-tab="${tabName}"]`);
@@ -4133,6 +4285,62 @@ function bindEvents() {
         // 실패했으면 보내려던 내용을 되돌려 두어 바로 다시 보낼 수 있게 한다.
         if (!sent && input && !input.value.trim()) input.value = text;
         isSendingChat = false;
+        if (sendBtn) {
+          sendBtn.textContent = sendBtn.dataset.idleLabel || '보내기';
+          sendBtn.disabled = !canWriteNow();
+          sendBtn.removeAttribute('aria-busy');
+        }
+      }
+    });
+  }
+
+  // 🤖 클로드 탭: 클로드에게 보낼 메시지 전송 — /studio/claude_logs에 "전달 대기(pending)"로 저장한다.
+  const claudeForm = $('#claudeForm');
+  if (claudeForm) {
+    claudeForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      // 전송 중에는 같은 폼의 재제출(연타·Enter 연타)을 조용히 무시한다.
+      if (isSendingClaude) return;
+      if (!canWrite()) return;
+      const input = $('#claudeInput');
+      const sendBtn = $('#claudeSend');
+      const text = input.value.trim();
+      if (!text) {
+        input.focus();
+        return;
+      }
+
+      isSendingClaude = true;
+      if (sendBtn) {
+        if (sendBtn.dataset.idleLabel === undefined) sendBtn.dataset.idleLabel = sendBtn.textContent || '보내기';
+        sendBtn.disabled = true;
+        sendBtn.textContent = '전송 중...';
+        sendBtn.setAttribute('aria-busy', 'true');
+      }
+
+      let sent = false;
+      try {
+        await dbFetch(`${DB_ROOT}/claude_logs`, {
+          method: 'POST',
+          body: {
+            sender: 'kelly',
+            author: 'Kelly',
+            role: 'Owner',
+            text: text.slice(0, 500),
+            status: 'pending',
+            ts: Date.now(),
+          },
+        });
+        sent = true;
+        if (input.value.trim() === text) input.value = '';
+        input.focus();
+        toast('클로드에게 보낼 메시지를 저장했어요. (전달 대기)');
+      } catch (err) {
+        handleWriteError(err, '메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
+      } finally {
+        // 실패했으면 보내려던 내용을 되돌려 두어 바로 다시 보낼 수 있게 한다.
+        if (!sent && input && !input.value.trim()) input.value = text;
+        isSendingClaude = false;
         if (sendBtn) {
           sendBtn.textContent = sendBtn.dataset.idleLabel || '보내기';
           sendBtn.disabled = !canWriteNow();
