@@ -7,11 +7,11 @@
  *   아니라 SHA-256 해시로만 비교한다(Web Crypto API, 없으면 순수 JS fallback).
  * - Firebase DB(`/studio`)는 루시아 연동 때문에 공개 읽기·쓰기로 열려 있어
  *   Firebase Auth 토큰은 쓰지 않는다.
- * - 데이터: Realtime Database REST + SSE 스트림.
+ * - 데이터: Realtime Database REST + 가벼운 GET 폴링(v24: 상시 SSE 제거).
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v23';
+const APP_VERSION = 'v24';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -24,15 +24,15 @@ const PASSCODE_HASH = '6430de492fbf7a18bf4c5945587f58e35c9d8286e99aef3de16df9229
 
 const DB_ROOT = 'studio';
 const ARCHIVE_PATH = `${DB_ROOT}/messages_archive`;
-const CONNECT_TIMEOUT_MS = 19000; // 초기 연결 안전망 — 읽기 타임아웃(18초)이 먼저 오류를 내도록 그보다 살짝 길게
-const READ_TIMEOUT_MS = 18000;   // 읽기(GET)·SSE 초기 시드 응답 상한 — 모바일 네트워크 전환을 견디게 18초
-const WRITE_TIMEOUT_MS = 16000;  // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 오래 갇히지 않게 16초
+const CONNECT_TIMEOUT_MS = 13000; // 초기 연결 안전망 — 읽기 타임아웃(12초)+하드 여유(0.5초)보다 살짝 길게
+const READ_TIMEOUT_MS = 12000;   // 읽기(REST GET 폴링) 응답 상한 — 모바일 네트워크 전환에도 12초 안에 풀린다
+const WRITE_TIMEOUT_MS = 10000;  // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 오래 갇히지 않게 10초
 const HARD_TIMEOUT_GRACE_MS = 500; // AbortController가 지연돼도 finally가 반드시 실행되게 하는 하드 타임아웃 여유
-const POLL_READ_TIMEOUT_MS = 16000; // 30초 폴링(todos·members) 읽기 상한
 const WRITE_RETRY_DELAY_MS = 700;  // 쓰기 네트워크 순단 시 1회 자동 재시도 전 대기
 const RESUME_RETRY_DELAY_MS = 1500; // 화면 복귀·네트워크 복구 뒤 조용한 재시도 간격
 const RECONNECT_DELAY_MS = 8000;   // 계속 실패할 때 다음 자동 재연결 간격
-const POLL_INTERVAL_MS = 30000;  // 상시 SSE 대신 REST 폴링으로 최신화하는 목록(todos·members) 주기
+const CORE_POLL_INTERVAL_MS = 5000;  // 핵심 데이터(messages·claude_logs·ig_calendar) REST 폴링 주기
+const LIST_POLL_INTERVAL_MS = 15000; // 가벼운 목록(todos·members) REST 폴링 주기
 
 
 /* ---------- 사람들 ---------- */
@@ -266,7 +266,6 @@ const expandedArchiveIds = new Set();
 
 const rt = {
   gen: 0,
-  streams: [],
   permissionDenied: false,
 };
 
@@ -1657,8 +1656,8 @@ function dbUrl(path) {
 
 // Firebase Auth 토큰 없이 공개 REST 요청을 보낸다(루시아 연동 때문에 /studio는 공개 규칙).
 // 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
-// AbortController 타임아웃(읽기 18초, 쓰기/전송 16초) + Promise.race 하드 타임아웃 안전망을 둔다.
-// AbortController가 지연돼도 하드 타임아웃(쓰기 16.5초)에 반드시 finally가 실행돼
+// AbortController 타임아웃(읽기 12초, 쓰기/전송 10초) + Promise.race 하드 타임아웃 안전망을 둔다.
+// AbortController가 지연돼도 하드 타임아웃(쓰기 10.5초)에 반드시 finally가 실행돼
 // '전송 중...' 버튼이 풀리고 에러 토스트가 뜬다.
 // 쓰기(POST·PATCH·PUT·DELETE)가 네트워크 순단(network)으로 실패하면 짧게 1회 자동 재시도한 뒤,
 // 그래도 실패할 때만 오류 토스트가 뜬다. (타임아웃은 이미 서버에 닿았을 수 있어 중복 저장을 막으려 재시도하지 않는다.)
@@ -1751,116 +1750,179 @@ async function dbFetchAttempt(path, options = {}) {
   }
 }
 
-/* ---------- 실시간(SSE) 스트림 ---------- */
+/* ---------- REST 폴링 (v24: 상시 SSE 제거) ---------- */
 
-function pathSegments(path) {
-  return String(path || '').split('/').filter((seg) => seg.length > 0);
-}
+// v23까지는 messages · ig_calendar · claude_logs에 EventSource(SSE)를 상시 열어 두었다.
+// 모바일 크롬은 같은 호스트(firebaseio.com)에 HTTP/1.1 연결을 6개까지만 동시에 열기 때문에,
+// 앱 전환·백그라운드 복귀·다중 탭에서는 SSE가 연결을 점유한 채 새 POST(보내기)가 큐에 갇혀
+// '전송 중...'에서 멈췄다. v24부터는 상시 연결을 0개로 두고, 화면이 보이는 동안만
+// 가벼운 REST GET을 순서대로(동시 1개) 폴링한다.
+const POLL_ITEMS = {
+  messages: {
+    path: `${DB_ROOT}/messages`,
+    core: true,
+    apply: (val) => { messages = snapshotToMessages(val); loaded.messages = true; renderChat(); },
+  },
+  claude: {
+    path: `${DB_ROOT}/claude_logs`,
+    core: true,
+    apply: (val) => { claudeLogs = snapshotToClaudeLogs(val); loaded.claude = true; renderClaudeLogs(); },
+  },
+  ig: {
+    path: `${DB_ROOT}/ig_calendar`,
+    core: true,
+    apply: (val) => { igCalendar = snapshotToIgCalendar(val); loaded.ig = true; renderInsta(); },
+  },
+  todos: {
+    path: `${DB_ROOT}/todos`,
+    core: false,
+    apply: (val) => { todos = snapshotToTodos(val); loaded.todos = true; renderTodo(); },
+  },
+  members: {
+    path: `${DB_ROOT}/members`,
+    core: false,
+    apply: (val) => { memberData = snapshotToMembers(val); loaded.members = true; renderMembers(); },
+  },
+};
 
-function setAtPath(root, path, value) {
-  const segs = pathSegments(path);
-  if (segs.length === 0) {
-    if (value === undefined) return root;
-    return value && typeof value === 'object' ? value : null;
-  }
-  let tree = root && typeof root === 'object' ? root : {};
-  let node = tree;
-  for (let i = 0; i < segs.length - 1; i += 1) {
-    const key = segs[i];
-    if (!node[key] || typeof node[key] !== 'object') node[key] = {};
-    node = node[key];
-  }
-  const last = segs[segs.length - 1];
-  if (value === null || value === undefined) delete node[last];
-  else node[last] = value;
-  return tree;
-}
+// 탭별 우선 순서 — 초기 조회·탭 전환 최신화 때 그 탭이 보는 데이터를 먼저 읽는다.
+const TAB_POLL_ORDER = {
+  chat: ['messages', 'members', 'claude', 'ig', 'todos'],
+  todo: ['todos', 'members', 'messages', 'claude', 'ig'],
+  insta: ['ig', 'members', 'messages', 'claude', 'todos'],
+  claude: ['claude', 'members', 'messages', 'ig', 'todos'],
+  settings: ['members', 'todos', 'messages', 'claude', 'ig'],
+};
 
-function closeStreams() {
-  stopPolling();
-  for (const entry of rt.streams) {
-    try { entry.close(); } catch (_err) { /* ignore */ }
-  }
-  rt.streams = [];
-}
-
-/* ---------- 폴링 목록 (할일·멤버) ---------- */
-
-// 모바일 크롬은 같은 호스트(firebaseio.com)에 HTTP/1.1 연결을 6개까지만 동시에 연다.
-// 상시 SSE는 messages · ig_calendar · claude_logs 3개만 쓰고, todos · members는
-// 초기 1회 GET + 30초 간격 폴링(탭 전환 · 화면 복귀 · 쓰기 직후 즉시 최신화)으로 읽는다.
-let pollTimer = null;
-let pollInFlight = false;
-let pollInFlightGen = -1;
-let pollAgain = false;
+const poll = {
+  timer: null,
+  busy: false,
+  queue: [],
+  gen: -1,
+  lastAt: {},
+};
 
 function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
+  if (poll.timer) {
+    clearInterval(poll.timer);
+    poll.timer = null;
   }
-  pollAgain = false;
+  poll.queue.length = 0;
+  poll.gen = -1;
+}
+
+/** hidden: 폴링 타이머와 대기열을 완전히 비운다(배터리·소켓 낭비 방지). 복귀 시 resumePolling + handleResume이 즉시 갱신한다. */
+function pausePolling() {
+  if (poll.timer) {
+    clearInterval(poll.timer);
+    poll.timer = null;
+  }
+  poll.queue.length = 0;
 }
 
 function startPolling(gen) {
-  stopPolling();
-  pollTimer = setInterval(() => {
-    if (state.mode !== 'connected' || gen !== rt.gen) return;
-    if (document.visibilityState === 'hidden') return; // 백그라운드에서는 요청하지 않는다
-    refreshPolledLists();
-  }, POLL_INTERVAL_MS);
+  if (poll.timer) clearInterval(poll.timer);
+  poll.gen = gen;
+  poll.timer = setInterval(() => pollTick(gen), CORE_POLL_INTERVAL_MS);
 }
 
-/** todos·members를 REST로 읽어 최신화한다. 동시 연결을 아끼려고 todos → members 순서로 하나씩 읽는다. */
-async function refreshPolledLists(options = {}) {
+function resumePolling() {
   if (state.mode !== 'connected') return;
+  if (document.visibilityState === 'hidden') return;
+  if (poll.timer) return;
   const gen = rt.gen;
-  if (pollInFlight) {
-    if (pollInFlightGen === gen) {
-      pollAgain = true;
-      return;
-    }
-    // 끊긴 이전 연결(다른 gen)의 요청이 아직 정리 중이면 새 세대 요청은 기다리지 않고 진행한다.
+  poll.gen = gen;
+  poll.timer = setInterval(() => pollTick(gen), CORE_POLL_INTERVAL_MS);
+}
+
+function pollKeysForActiveTab() {
+  const base = TAB_POLL_ORDER[state.activeTab] || TAB_POLL_ORDER.chat;
+  const rest = Object.keys(POLL_ITEMS).filter((key) => !base.includes(key));
+  return [...base, ...rest];
+}
+
+function pollTick(gen) {
+  if (state.mode !== 'connected' || gen !== rt.gen) return;
+  if (document.visibilityState === 'hidden') return;
+  const now = Date.now();
+  const due = [];
+  for (const key of pollKeysForActiveTab()) {
+    const item = POLL_ITEMS[key];
+    const interval = item.core ? CORE_POLL_INTERVAL_MS : LIST_POLL_INTERVAL_MS;
+    if (now - (poll.lastAt[key] || 0) >= interval - 400) due.push(key);
   }
-  pollInFlight = true;
-  pollInFlightGen = gen;
+  if (due.length) enqueuePoll(due, gen);
+}
+
+function enqueuePoll(keys, gen, options = {}) {
+  if (state.mode !== 'connected' || gen !== rt.gen) return;
+  for (const key of (options.front ? keys.slice().reverse() : keys)) {
+    if (!POLL_ITEMS[key] || poll.queue.includes(key)) continue;
+    if (options.front) poll.queue.unshift(key);
+    else poll.queue.push(key);
+  }
+  pumpPollQueue(gen);
+}
+
+async function pumpPollQueue(gen) {
+  if (poll.busy) return;
+  if (state.mode !== 'connected' || gen !== rt.gen) { poll.queue.length = 0; return; }
+  if (document.visibilityState === 'hidden') return;
+  poll.busy = true;
   try {
-    do {
-      pollAgain = false;
-      let firstError = null;
-
-      try {
-        const todosVal = await dbFetch(`${DB_ROOT}/todos`, { timeoutMs: POLL_READ_TIMEOUT_MS });
-        if (state.mode !== 'connected' || gen !== rt.gen) return;
-        todos = snapshotToTodos(todosVal);
-        loaded.todos = true;
-        renderTodo();
-      } catch (err) {
-        if (state.mode !== 'connected' || gen !== rt.gen) return;
-        firstError = err;
-      }
-
-      try {
-        const membersVal = await dbFetch(`${DB_ROOT}/members`, { timeoutMs: POLL_READ_TIMEOUT_MS });
-        if (state.mode !== 'connected' || gen !== rt.gen) return;
-        memberData = snapshotToMembers(membersVal);
-        loaded.members = true;
-        renderMembers();
-      } catch (err) {
-        if (state.mode !== 'connected' || gen !== rt.gen) return;
-        if (!firstError) firstError = err;
-      }
-
-      // 최초 연결 때 실패하면 connectRealtime()의 catch가 오류 배너·재연결을 맡는다.
-      // 폴링 중 일시 오류는 조용히 넘기고 다음 주기에 다시 시도한다.
-      if (firstError && options.initial) throw firstError;
-    } while (pollAgain && state.mode === 'connected' && gen === rt.gen);
+    while (poll.queue.length && state.mode === 'connected' && gen === rt.gen) {
+      if (document.visibilityState === 'hidden') break;
+      const key = poll.queue.shift();
+      await pollKey(key, gen);
+    }
   } finally {
-    if (pollInFlightGen === gen) pollInFlight = false;
+    poll.busy = false;
+  }
+  if (poll.queue.length && state.mode === 'connected' && gen === rt.gen && document.visibilityState !== 'hidden') {
+    pumpPollQueue(gen);
   }
 }
 
-function markStreamOpen() {
+/** REST GET 1회로 해당 목록을 읽어 최신화한다. 성공하면 연결 정상으로 표시한다. */
+async function pollKey(key, gen, options = {}) {
+  const item = POLL_ITEMS[key];
+  if (!item) return false;
+  if (state.mode !== 'connected' || gen !== rt.gen) return false;
+  try {
+    const val = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS });
+    if (state.mode !== 'connected' || gen !== rt.gen) return false;
+    poll.lastAt[key] = Date.now();
+    item.apply(val);
+    markPollHealthy();
+    return true;
+  } catch (err) {
+    if (state.mode !== 'connected' || gen !== rt.gen) return false;
+    if (err && err.kind === 'locked') return false;
+    if (options.silent) return false; // 쓰기 직후 후속 조회 실패는 조용히 넘기고 다음 폴링에 맡긴다
+    if (isTransientError(err)) {
+      const silent = noteTransientFailure(err);
+      if (silent) {
+        // 일시 실패 1회: 그 항목만 잠시 뒤 조용히 한 번 더 읽는다.
+        poll.lastAt[key] = 0;
+        setTimeout(() => {
+          if (state.mode === 'connected' && gen === rt.gen && document.visibilityState !== 'hidden' && conn.connected) {
+            enqueuePoll([key], gen, { front: true });
+          }
+        }, RESUME_RETRY_DELAY_MS);
+      }
+      return false;
+    }
+    // 권한 오류(401·403) 등은 즉시 오류 배너를 띄우고 폴링을 멈춘다.
+    stopPolling();
+    conn.connected = false;
+    conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
+    recomputeConn();
+    return false;
+  }
+}
+
+function markPollHealthy() {
+  const wasHealthy = conn.connected && state.conn === 'connected';
   conn.connected = true;
   conn.everConnected = true;
   conn.permError = ''; // 정상 응답이 오면 오류 배너·팀원 카드 '연결 오류'를 즉시 해제한다
@@ -1870,79 +1932,39 @@ function markStreamOpen() {
     clearTimeout(conn.timer);
     conn.timer = null;
   }
-  recomputeConn();
+  if (!wasHealthy) recomputeConn();
 }
 
-async function startStream(path, onValue, gen) {
-  const local = { tree: null };
-  let source = null;
-  let closed = false;
+/** 쓰기 성공·탭 전환 직후 해당 목록을 즉시 1회 다시 읽는다. */
+function refreshNow(key, options = {}) {
+  if (state.mode !== 'connected' || !POLL_ITEMS[key]) return Promise.resolve(false);
+  const gen = rt.gen;
+  poll.lastAt[key] = 0;
+  if (options.await) return pollKey(key, gen, { silent: options.silent === true });
+  enqueuePoll([key], gen, { front: true });
+  return Promise.resolve(true);
+}
 
-  const emit = () => {
-    if (closed || gen !== rt.gen) return;
-    onValue(local.tree);
-  };
+/** 화면 복귀 시 모든 목록을 순차로 즉시 한 번씩 최신화한다. */
+function refreshAllNow() {
+  if (state.mode !== 'connected') return;
+  const gen = rt.gen;
+  for (const key of Object.keys(POLL_ITEMS)) poll.lastAt[key] = 0;
+  enqueuePoll(pollKeysForActiveTab(), gen, { front: true });
+}
 
-  const applyEvent = (kind, raw) => {
-    let payload = null;
-    try { payload = JSON.parse(raw); } catch (_err) { return; }
-    if (!payload || typeof payload !== 'object') return;
-    if (kind === 'put') {
-      local.tree = setAtPath(local.tree, payload.path || '/', payload.data === undefined ? null : payload.data);
-    } else if (kind === 'patch') {
-      const data = payload.data;
-      if (data && typeof data === 'object') {
-        for (const [key, value] of Object.entries(data)) {
-          local.tree = setAtPath(local.tree, `${payload.path || ''}/${key}`, value === undefined ? null : value);
-        }
-      }
-    } else if (kind === 'cancel') {
-      local.tree = setAtPath(local.tree, payload.path || '/', null);
-    }
-    emit();
-  };
+/** 탭 전환 직후: 그 탭이 보는 앞쪽 두 항목을 즉시 다시 읽는다. */
+function refreshActiveTabNow() {
+  if (state.mode !== 'connected') return;
+  const order = TAB_POLL_ORDER[state.activeTab] || TAB_POLL_ORDER.chat;
+  const keys = order.slice(0, 2).filter((key) => POLL_ITEMS[key]);
+  for (const key of keys) poll.lastAt[key] = 0;
+  enqueuePoll(keys, rt.gen, { front: true });
+}
 
-  // 첫 스냅샷을 받아 두면 연결 상태도 함께 확인된다(권한·네트워크 오류 → 오류 표시).
-  const seed = await dbFetch(path);
-  if (closed || gen !== rt.gen) return;
-  local.tree = seed && typeof seed === 'object' ? seed : null;
-  // 초기 GET이 정상 응답했으므로 SSE가 열리기를 기다리지 않고 바로 정상 상태로 본다.
-  // (기존 오류 배너와 팀원 카드 '연결 오류'가 이 시점에 즉시 해제된다.)
-  markStreamOpen();
-  emit();
-
-  const open = () => {
-    if (closed || gen !== rt.gen) return;
-    try { source = new EventSource(dbUrl(path)); } catch (_err) { return; }
-
-    source.addEventListener('put', (event) => applyEvent('put', event.data));
-    source.addEventListener('patch', (event) => applyEvent('patch', event.data));
-    source.addEventListener('cancel', (event) => applyEvent('cancel', event.data));
-
-    source.onopen = () => markStreamOpen();
-    source.onerror = () => {
-      if (closed || gen !== rt.gen) return;
-      conn.connected = false;
-      if (source && source.readyState === 2) {
-        handleStreamProblem(gen);
-      } else {
-        recomputeConn();
-      }
-    };
-  };
-  open();
-
-  rt.streams.push({
-    // EventSource.readyState === 1(OPEN)이면 살아 있는 스트림
-    isOpen: () => !closed && !!source && source.readyState === 1,
-    close: () => {
-      closed = true;
-      if (source) {
-        try { source.close(); } catch (_err) { /* ignore */ }
-        source = null;
-      }
-    },
-  });
+function closeStreams() {
+  // v24: SSE 스트림은 없다. 열려 있던 폴링 타이머·대기열만 정리한다.
+  stopPolling();
 }
 
 let reconnectTimer = null;
@@ -1960,69 +1982,45 @@ function scheduleReconnect(delay = RECONNECT_DELAY_MS) {
   }, delay);
 }
 
-/** EventSource 스트림이 모두 OPEN 상태인지 — 모바일 백그라운드 복귀 뒤 끊긴 스트림을 잡는다. */
-function streamsOpen() {
-  if (!rt.streams.length) return false;
-  return rt.streams.every((s) => (typeof s.isOpen === 'function' ? s.isOpen() : true));
-}
-
-/** visibilitychange·focus·online 때 connectRealtime()을 다시 시도해야 하는 상태인지 본다. */
+/** visibilitychange·focus·online 때 connectRealtime()을 다시 시도해야 하는 상태인지 본다. (v24: 폴링이라 끊긴 스트림은 없다) */
 function shouldAutoReconnect() {
   if (state.mode !== 'connected') return false;
   if (state.conn === 'error') return true;
   if (state.conn === 'reconnecting') return true;
-  if (state.conn === 'connecting') return false; // 최초 연결이 이미 진행 중이면 그대로 둔다
-  return !streamsOpen();
+  return false;
 }
 
 /**
  * 일시적인 네트워크 끊김(백그라운드 복귀·네트워크 전환)을 처리한다.
- * 곧바로 오류 배너를 띄우지 않고 한두 번 조용히 더 시도한 뒤, 계속 실패할 때만 오류를 보여 준다.
+ * 이미 연결된 상태에서의 첫 일시 실패 1회는 배지·배너를 건드리지 않고 다음 폴링에서 조용히 다시 시도한다.
+ * 계속 실패할 때에만 오류를 보여 준다.
+ * @returns {boolean} 배지·배너 없이 조용히 넘긴 첫 실패면 true
  */
 function noteTransientFailure(err) {
   transientFailStreak += 1;
+  if (conn.connected && conn.everConnected && transientFailStreak === 1) {
+    return true;
+  }
   conn.connected = false;
   if (transientFailStreak <= (conn.everConnected ? 2 : 1)) {
     conn.permError = '';
     conn.timedOut = false;
     recomputeConn(); // 이미 연결된 적이 있으면 '재연결 중…' (배너 숨김)
     scheduleReconnect(transientFailStreak === 1 ? RESUME_RETRY_DELAY_MS : RECONNECT_DELAY_MS);
-    return;
+    return false;
   }
   conn.timedOut = true;
   conn.permError = (err && err.message) || 'Firebase에 연결하지 못했어요. 주소와 인터넷 연결, Firebase 규칙을 확인해 주세요.';
   recomputeConn();
   scheduleReconnect(RECONNECT_DELAY_MS);
+  return false;
 }
 
-/** 🔄 다시 연결 버튼: 즉시 새 연결을 맺는다. */
+/** 🔄 다시 연결 버튼: 즉시 새로 조회한다. */
 function retryConnect() {
   if (state.mode !== 'connected') return;
   connectRealtime({ resume: true });
   toast('Firebase에 다시 연결하고 있어요…');
-}
-
-let streamProbeBusy = false;
-async function handleStreamProblem(gen) {
-  if (gen !== rt.gen || streamProbeBusy || state.mode !== 'connected') return;
-  streamProbeBusy = true;
-  try {
-    await dbFetch(DB_ROOT);
-    if (gen !== rt.gen) return;
-    // DB는 읽히는데 스트림만 끊겼다 → 잠시 뒤 스트림을 다시 연다.
-    scheduleReconnect(1500);
-  } catch (err) {
-    if (gen !== rt.gen) return;
-    if (err && err.kind === 'locked') return;
-    if (isTransientError(err)) {
-      noteTransientFailure(err);
-      return;
-    }
-    conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
-    recomputeConn();
-  } finally {
-    streamProbeBusy = false;
-  }
 }
 
 function armConnectTimeout(gen) {
@@ -2044,53 +2042,34 @@ async function connectRealtime(options = {}) {
   const prevPermError = conn.permError;
   resetConn();
   conn.everConnected = keepEverConnected; // 한 번 연결된 적이 있으면 '재연결 중…' 상태를 유지한다
-  // 백그라운드 복귀·네트워크 전환(resume)이면 기존 오류 배너를 내리고 조용히 다시 맺어 본다.
-  // 자동 재시도(fromRetry) 중에는 이미 떠 있는 오류 배너를 깜박이지 않게 그대로 둔다(성공 시 markStreamOpen이 해제).
+  // 백그라운드 복귀·네트워크 전환(resume)이면 기존 오류 배너를 내리고 조용히 다시 조회한다.
+  // 자동 재시도(fromRetry) 중에는 이미 떠 있는 오류 배너를 깜박이지 않게 그대로 둔다(성공 시 markPollHealthy가 해제).
   conn.permError = resume ? '' : prevPermError;
   if (resume) transientFailStreak = 0;
   recomputeConn();
   armConnectTimeout(gen);
 
-  try {
-    await Promise.all([
-      startStream(`${DB_ROOT}/messages`, (val) => {
-        messages = snapshotToMessages(val);
-        loaded.messages = true;
-        renderChat();
-      }, gen),
-      startStream(`${DB_ROOT}/ig_calendar`, (val) => {
-        igCalendar = snapshotToIgCalendar(val);
-        loaded.ig = true;
-        renderInsta();
-      }, gen),
-      startStream(`${DB_ROOT}/claude_logs`, (val) => {
-        claudeLogs = snapshotToClaudeLogs(val);
-        loaded.claude = true;
-        renderClaudeLogs();
-      }, gen),
-      // todos·members는 상시 SSE 대신 초기 1회 GET(+ 이후 30초 폴링)으로 읽는다.
-      refreshPolledLists({ initial: true }),
-    ]);
-    if (gen === rt.gen) startPolling(gen);
-  } catch (err) {
-    if (gen !== rt.gen) return;
+  // hidden 상태에서는 폴링하지 않는다 — 화면이 보일 때 visible 처리(handleResume)가 다시 시작한다.
+  if (document.visibilityState === 'hidden') {
     if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
-    if (err && err.kind === 'locked') return;
-    if (isTransientError(err)) {
-      noteTransientFailure(err);
-      return;
-    }
-    conn.permError = (err && err.message) || 'Firebase 연결에 문제가 있어요.';
-    recomputeConn();
+    return;
   }
+
+  // 초기 1회: 지금 보고 있는 탭의 데이터부터 순서대로(동시 1개) 읽는다.
+  for (const key of pollKeysForActiveTab()) {
+    if (state.mode !== 'connected' || gen !== rt.gen) return;
+    await pollKey(key, gen);
+    if (!conn.connected) return; // 첫 조회부터 실패 — noteTransientFailure가 오류 상태·재연결을 맡는다
+  }
+  if (state.mode === 'connected' && gen === rt.gen) startPolling(gen);
 }
 
 let lastResumeAt = 0;
 let hiddenAt = 0;
 /**
  * 모바일 앱 전환 후 복귀(visible·focus·online) 처리.
- * 기존 오류 상태이거나 SSE가 끊겼거나 한동안 백그라운드에 있었으면,
- * 오류 배너를 띄워 두기 전에 조용히 재연결(초기 GET 재조회 + SSE 재구독)한다.
+ * 기존 오류 상태이거나 한동안 백그라운드에 있었으면 오류 배너를 띄우기 전에 조용히 다시 조회(connectRealtime)하고,
+ * 평상시 복귀이면 폴링 타이머를 되살리고 모든 목록을 즉시 1회 갱신한다.
  */
 function handleResume(force = false) {
   if (state.mode !== 'connected') return;
@@ -2104,7 +2083,8 @@ function handleResume(force = false) {
     connectRealtime({ resume: true });
     return;
   }
-  refreshPolledLists();
+  resumePolling();
+  refreshAllNow();
 }
 
 /* ---------- 모드 전환 ---------- */
@@ -2384,8 +2364,8 @@ function setActiveTab(name, options = {}) {
     const activeBtn = $(`.tab[data-tab="${tabName}"]`);
     if (activeBtn) activeBtn.focus();
   }
-  // 할일·멤버는 SSE가 아니라 폴링으로 읽으므로, 탭을 옮길 때마다 최신으로 맞춘다.
-  if (changed && state.mode === 'connected') refreshPolledLists();
+  // 탭을 옮기면 그 탭이 보는 데이터를 즉시 1회 최신화한다(v24: SSE 없이 REST 폴링).
+  if (changed && state.mode === 'connected') refreshActiveTabNow();
 }
 
 function initialTabFromHash() {
@@ -4099,11 +4079,7 @@ async function saveIgEdit(id, next, author, reason, summary, conflict) {
   }
   toast(conflict ? '충돌로 표시하고 저장했어요. 피클(팀장)이 정리할 수 있어요.' : '수정 내용을 저장했어요.');
 
-  try {
-    const fresh = await dbFetch(`${DB_ROOT}/ig_calendar`);
-    igCalendar = snapshotToIgCalendar(fresh);
-    loaded.ig = true;
-  } catch (_err) { /* SSE로 곧 반영 */ }
+  await refreshNow('ig', { await: true, silent: true }); // 일정 쓰기 성공 직후 해당 목록을 즉시 1회 재조회
   renderInsta();
 }
 
@@ -4125,12 +4101,8 @@ async function submitIgComment() {
     });
     if (input && input.value.trim() === text) input.value = '';
     toast('의견을 등록했어요.');
-    try {
-      const fresh = await dbFetch(`${DB_ROOT}/ig_calendar`);
-      igCalendar = snapshotToIgCalendar(fresh);
-      loaded.ig = true;
-      renderInsta();
-    } catch (_err) { /* SSE로 곧 반영 */ }
+    await refreshNow('ig', { await: true, silent: true }); // 일정 쓰기 성공 직후 해당 목록을 즉시 1회 재조회
+    renderInsta();
   } catch (err) {
     handleWriteError(err, '의견을 등록하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
   } finally {
@@ -4225,11 +4197,7 @@ async function submitIgAdd() {
     igResetDetailState();
     if (created) toast('이 날짜에 새 일정을 등록했어요.');
 
-    try {
-      const fresh = await dbFetch(`${DB_ROOT}/ig_calendar`);
-      igCalendar = snapshotToIgCalendar(fresh);
-      loaded.ig = true;
-    } catch (_err) { /* SSE로 곧 반영 */ }
+    await refreshNow('ig', { await: true, silent: true }); // 일정 쓰기 성공 직후 해당 목록을 즉시 1회 재조회
     renderInsta();
     scrollIgDetailIntoView();
   } finally {
@@ -4467,6 +4435,7 @@ function bindEvents() {
         // 전송 중에 사용자가 새로 입력한 내용은 지우지 않는다.
         if (input.value.trim() === text) input.value = '';
         input.focus();
+        refreshNow('messages'); // 전송 성공 직후 메시지 목록을 즉시 1회 재조회
       } catch (err) {
         handleWriteError(err, '메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       } finally {
@@ -4523,6 +4492,7 @@ function bindEvents() {
         if (input.value.trim() === text) input.value = '';
         input.focus();
         toast('클로드에게 보낼 메시지를 저장했어요. (전달 대기)');
+        refreshNow('claude'); // 전송 성공 직후 클로드 대화 목록을 즉시 1회 재조회
       } catch (err) {
         handleWriteError(err, '메시지를 보내지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       } finally {
@@ -4556,17 +4526,21 @@ function bindEvents() {
   const errorRetryBtn = $('#errorRetryBtn');
   if (errorRetryBtn) errorRetryBtn.addEventListener('click', retryConnect);
 
-  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 조용히 다시 맺고,
-  // SSE가 살아 있으면 폴링 목록(todos·members)만 즉시 최신화한다.
+  // 모바일 백그라운드 복귀·네트워크 복구 처리(v24):
+  // hidden이면 폴링 타이머를 완전히 멈추고, visible·focus·online 복귀이면 즉시 1회 최신화한다.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       hiddenAt = Date.now();
+      pausePolling();
       return;
     }
-    if (document.visibilityState === 'visible') handleResume(false);
+    if (document.visibilityState === 'visible') {
+      resumePolling();
+      handleResume(false);
+    }
   });
   window.addEventListener('focus', () => handleResume(false));
-  window.addEventListener('online', () => handleResume(true)); // 네트워크 전환 직후에는 스트림을 새로 맺는다
+  window.addEventListener('online', () => handleResume(true)); // 네트워크 전환 직후에는 전체를 새로 조회한다
   window.addEventListener('pageshow', (event) => { if (event.persisted) handleResume(true); });
 
   // 할일 추가
@@ -4602,7 +4576,7 @@ function bindEvents() {
           renderTodo();
         }
         titleEl.focus();
-        refreshPolledLists(); // todos는 SSE가 아니라 폴링 목록이라 쓰기 직후 바로 최신화
+        refreshNow('todos'); // 할일 쓰기 성공 직후 해당 목록을 즉시 1회 재조회
       } catch (err) {
         handleWriteError(err, '할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       }
@@ -4634,7 +4608,7 @@ function bindEvents() {
         } catch (err) {
           handleWriteError(err, '할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
         }
-        refreshPolledLists(); // todos는 SSE가 아니라 폴링 목록이라 쓰기 직후 바로 최신화
+        refreshNow('todos'); // 할일 쓰기 직후 해당 목록을 즉시 1회 재조회
         return;
       }
 

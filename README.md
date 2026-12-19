@@ -3,7 +3,7 @@
 Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시아(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
 
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
-- **실시간 동기화**: Firebase Realtime Database (REST + SSE 스트림 3개 + 할일·멤버 30초 폴링)
+- **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(핵심 데이터 5초 · 할일/멤버 15초, 백그라운드에서는 일시정지) (v24)
 - **잠금**: 간단한 **패스코드 1개** 잠금 화면 (브라우저에서 SHA-256 해시로 검증)
 - **배경 스킨 4종**: 라벤더 미스트(기본) · 피치 블라썸 · 모닝 세이지 · 미드나잇 — 상단 칩으로 원터치 전환, `localStorage`에 기억(잠금 화면에도 적용)
 - **설치**: 모바일·PC 브라우저에서 홈 화면에 추가(PWA) 지원
@@ -13,9 +13,9 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | 탭 | 내용 |
 | --- | --- |
 | **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루시아(뮤즈)`, `제미나이(Gemini)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인). 모바일(≤760px)에서는 4명 카드가 헤더·탭과 함께 한 화면(390×844)에 모두 들어오도록 가로 스크롤 대신 **2열 컴팩트 그리드**로 표시합니다(v20) |
-| **사내 채팅방** | Kelly와 네 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 1초 안에 동기화. 메시지 안의 `http(s)://` URL은 새 창 링크로 열림. 평소에는 최신 대화(`/studio/messages`)만 실시간으로 보고, 그 이전 대화는 상단 **`📦 지난 대화 보기`** 버튼을 눌렀을 때만 `/studio/messages_archive`를 REST로 한 번 읽어 위에 펼쳐 보여 줍니다 |
+| **사내 채팅방** | Kelly와 네 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 전송 성공 직후 즉시 다시 읽어 화면에 표시합니다(평소 5초마다 폴링). 메시지 안의 `http(s)://` URL은 새 창 링크로 열림. 평소에는 최신 대화(`/studio/messages`)만 보고, 그 이전 대화는 상단 **`📦 지난 대화 보기`** 버튼을 눌렀을 때만 `/studio/messages_archive`를 REST로 한 번 읽어 위에 펼쳐 보여 줍니다 |
 | **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 서브 타이틀(`subtitle`)이 있으면 제목 바로 아래에 현재 진행 내용이 강조 줄로 표시됩니다. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
-| **🤖 클로드** | 피클과 클로드가 주고받은 대화만 모아 보는 전용 탭(`#claude`, v21). Firebase `/studio/claude_logs`를 실시간(SSE) 구독해 시간순(`ts` 오름차순)으로 톡방 형태 말풍선으로 보여 줍니다. 말풍선마다 발신자(피클/클로드/Kelly)·주제(`topic`)·시각이 표시되고, `status: "pending"`인 메시지에는 작은 **⏳ 전달 대기** 배지가 붙습니다. 하단 입력창에서 **클로드에게 보낼 내용**을 보내면 `{sender: "kelly", author: "Kelly", role: "Owner", text, status: "pending", ts}`로 `/studio/claude_logs`에 저장됩니다 |
+| **🤖 클로드** | 피클과 클로드가 주고받은 대화만 모아 보는 전용 탭(`#claude`, v21). Firebase `/studio/claude_logs`를 REST 폴링(5초, 전송 직후 즉시 재조회)으로 최신화해 시간순(`ts` 오름차순)으로 톡방 형태 말풍선으로 보여 줍니다. 말풍선마다 발신자(피클/클로드/Kelly)·주제(`topic`)·시각이 표시되고, `status: "pending"`인 메시지에는 작은 **⏳ 전달 대기** 배지가 붙습니다. 하단 입력창에서 **클로드에게 보낼 내용**을 보내면 `{sender: "kelly", author: "Kelly", role: "Owner", text, status: "pending", ts}`로 `/studio/claude_logs`에 저장됩니다 |
 | **📅 인스타** | 모리나(`@mymorinalove`) 발행 달력(`#insta`). 월 이동(`◀ 2026년 12월 ▶`), 축 필터(전체 / ① 폰·AI·고정비 / ② 생활 돈 / ⑤ 공감), 상태별 요약 카운트(발행완료·업로드대기·검수중·제작중·기획), 날짜 칸의 일정 칩(축 색 + 포맷 + 제목). 칩/날짜를 누르면 상세 패널에 제목·축·포맷·추천 시각·훅·실전 지혜·근거·상태가 보이고, 그 아래에서 **팀원 의견(댓글)** 과 **수정 이력(누가·언제·무엇을·왜)** 을 확인·등록하고 **일정을 수정**할 수 있습니다. 모바일(≤760px)에서는 달력 칸이 점 표시로 줄고 아래 '이번 달 일정 목록'이 함께 보입니다 |
 | **오늘의 현황** | 상단 요약 칩으로 `진행 중 N` · `완료 N` · `대화 N`을 한눈에 표시 |
 | **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
@@ -25,6 +25,8 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 > **v22**: 모바일 크롬에서 `보내기`가 `전송 중...`에 멈추던 문제를 고쳤습니다. 같은 호스트에 HTTP/1.1 연결을 6개까지만 여는 제한에 걸리지 않도록 상시 SSE를 `messages · ig_calendar · claude_logs` **3개**로 줄이고, `todos · members`는 초기 1회 GET + **30초 간격 폴링**(탭 전환·화면 복귀·할일 쓰기 직후 즉시 최신화)으로 읽습니다. 쓰기 타임아웃은 8초로 줄이고 `Promise.race` 하드 타임아웃(8.5초) 안전망을 더해 `전송 중...` 버튼이 반드시 풀리게 했습니다.
 >
 > **v23**: 백그라운드 복귀·네트워크 전환 때 `Firebase 응답이 없어 연결을 멈췄어요` / `보내는 데 시간이 너무 오래 걸려 멈췄어요` 오류가 성급하게 뜨지 않도록 안정화했습니다. 읽기·SSE 초기 연결 타임아웃은 **18초**, 쓰기(`POST`/`PATCH`)는 **16초**로 늘렸고, 화면 복귀(`visibilitychange` visible · `focus` · `online`) 시 오류 상태이거나 SSE가 끊겼으면 오류 배너를 띄우기 전에 초기 GET 재조회 + SSE 재구독으로 조용히 다시 맺습니다. 정상 응답이 오면 오류 배너와 팀원 카드 `연결 오류`를 즉시 해제합니다. 쓰기가 네트워크 순단으로 실패하면 짧게 1회 자동 재시도한 뒤에만 오류 토스트를 띄웁니다.
+>
+> **v24**: 모바일 크롬 `전송 중...` 멈춤의 근본 원인인 **상시 `EventSource` SSE 연결 3개(`messages` · `ig_calendar` · `claude_logs`)를 모두 제거**하고, 동시 연결을 점유하지 않는 가벼운 **REST `GET` 폴링**으로 전환했습니다. 평상시 연결 점유 0개라 `보내기`(`POST`)를 누르면 대기열 없이 즉시 전송됩니다. 화면이 보이는 동안 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)는 **5초**, 목록(`todos` · `members`)은 **15초** 주기로 순서대로(동시 1개) 폴링하고, `hidden` 상태에서는 폴링 타이머를 완전히 멈춥니다. `visible` · `focus` · `online` 복귀 시 즉시 1회 최신화하고, 메시지 전송·할일/일정 쓰기 성공 직후에는 해당 목록을 바로 재조회합니다. 읽기 타임아웃 **12초**, 쓰기 타임아웃 **10초** + `Promise.race` 하드 타임아웃(+0.5초)으로 `전송 중...`이 반드시 풀리며, 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 재시도합니다.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
@@ -32,7 +34,7 @@ Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·�
 
 - 페이지에 접속했을 때 `localStorage`의 `kellyStudio.unlockedHash`가 `PASSCODE_HASH`와 같지 않으면 본문(`#appShell`)을 숨기고 **패스코드 입력칸 1개만 있는 잠금 화면**을 띄웁니다. **데모 모드든 Firebase 연결 모드든 항상 이 잠금을 거칩니다.**
 - 패스코드를 입력하면 `SHA-256(LOCK_SALT + 입력값)`을 계산해 `PASSCODE_HASH`와 비교합니다. 패스코드 원문은 어디에도 저장·전송하지 않습니다. HTTPS(GitHub Pages)에서는 Web Crypto API(`crypto.subtle.digest`)를 쓰고, 쓸 수 없는 환경에서는 순수 JS SHA-256으로 대신 계산합니다.
-- 올바른 패스코드면 `localStorage`에 `kellyStudio.unlockedHash`를 저장하고 즉시 잠금을 풀어 스튜디오(채팅·할일·실시간 SSE)를 보여 줍니다. 틀린 값은 입력칸을 비우고 오류 문구를 띄웁니다.
+- 올바른 패스코드면 `localStorage`에 `kellyStudio.unlockedHash`를 저장하고 즉시 잠금을 풀어 스튜디오(채팅·할일·인스타 달력·클로드 대화)를 보여 줍니다. 틀린 값은 입력칸을 비우고 오류 문구를 띄웁니다.
 - 상단 헤더와 **연동 설정 → 패스코드 잠금** 카드의 **잠금** 버튼을 누르면 `kellyStudio.unlockedHash`를 지우고 즉시 잠금 화면으로 돌아갑니다.
 - 잠겨 있는 동안에는 채팅·할일을 화면에 그리지도, Firebase에 요청하지도 않습니다.
 
@@ -84,22 +86,22 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 
 ## Firebase 데이터 구조
 
-모든 데이터는 데이터베이스 루트의 `studio` 경로 아래에 저장됩니다. 아래 경로가 앱이 실제로 읽고(REST `GET` + SSE) 쓰는(`POST` / `PATCH` / `DELETE`) 유일한 위치입니다.
+모든 데이터는 데이터베이스 루트의 `studio` 경로 아래에 저장됩니다. 아래 경로가 앱이 실제로 읽고(REST `GET` 폴링) 쓰는(`POST` / `PATCH` / `DELETE`) 유일한 위치입니다.
 
 | 데이터 | 정확한 JSON 경로 | 필드 | 쓰는 곳 |
 | --- | --- | --- | --- |
 | 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
 | 지난 대화 보관함 | `/studio/messages_archive/{pushId}` | `/studio/messages`와 같은 필드(`sender`, `text`, `ts`) | 앱에서는 읽기 전용(📦 지난 대화 보기 클릭 시 REST 1회 조회). 하루 정리 스케줄이 60건 초과분을 옮겨 둡니다 |
 | 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
-| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(초기 1회 GET + 30초 폴링) |
+| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(15초 폴링) |
 | 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
 | 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
-| 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(실시간 SSE) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
+| 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(5초 폴링) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
 
 ```
 studio/
-├── messages/{pushId}             ← 최신 대화(실시간, 최신 50건 유지)
+├── messages/{pushId}             ← 최신 대화(5초 폴링, 최신 50건 유지)
 │   ├── sender: "kelly" | "bibi" | "claude" | "lucia" | "gemini"
 │   ├── text: string
 │   └── ts: number (ms)
@@ -127,9 +129,9 @@ studio/
 - 알 수 없는 `sender`/`assignee`도 문자열 그대로 이름으로 표시되며, 알 수 없는 `status`는 `todo`로 취급됩니다.
 - `detail`·`links`·`subtitle`는 선택 필드입니다. `subtitle`은 카드 제목 바로 아래에 현재 진행 내용(회차·단계)을 작은 강조 줄로 표시하고, `오늘의 현황` 내역의 한 줄 요약으로도 우선 사용합니다(없으면 `detail` 첫 줄). `links`는 `http://` 또는 `https://` URL만 표시하고, 그 밖의 스킴은 무시합니다. 채팅 메시지 안의 URL도 `http(s)://`만 링크로 만들고, 모든 텍스트는 `textContent`·텍스트 노드로만 그립니다.
 - `category`는 선택 필드입니다. 없으면 카드 배지가 제목의 `[EYE-001]`·`[IG-001]`·`스튜디오`/`오피스` 표시로 자동 추론되고, 그 밖에는 `life`(일상 · 기타)로 표시됩니다. 알 수 없는 값도 같은 방식으로 추론합니다.
-- **지난 대화 보관함**: `/studio/messages`가 60건을 넘으면 매일 새벽 정리 스케줄이 오래된 것부터 옮겨 `/studio/messages_archive`에 최신 50건만 남깁니다(삭제하지 않고 이동). 앱은 `/studio/messages`만 실시간(SSE)으로 구독하고, 보관함은 `📦 지난 대화 보기`를 눌렀을 때 `dbFetch`로 한 번만 읽습니다. 보관함이 수백~수천 건으로 늘어도 가볍도록(2026-12-18 v18) 처음에는 **최신 50건만 `[날짜·시각 · 보낸이 · 한 줄 제목(본문 첫 줄 요약)]` 목록**으로 그리고, 그 위 `📜 이전 대화 50건 더 보기 (남은 N건)` 버튼으로 50건씩 추가합니다. 목록에서 제목을 누르면 그 항목만 아코디언처럼 펼쳐져 전체 본문(링크 포함)이 보이고, `전체 펼치기/접기` 토글은 현재 그려진 항목에만 적용됩니다.
-- **요청 타임아웃**: 모든 REST 요청에 `AbortController` 타임아웃(읽기 18초, 쓰기·전송 16초)과 `Promise.race` 하드 타임아웃(읽기 18.5초, 쓰기 16.5초)이 걸려 있어 모바일 네트워크가 멈춰도 `전송 중...`에 갇히지 않습니다(실패 시 토스트 안내 + 입력 내용 유지). 대화·할일을 불러오지 못한 카드에는 `🔄 다시 연결` 버튼이 뜨고, 화면으로 돌아오거나(`visibilitychange` visible · `focus`) 네트워크가 복구될 때(`online`)는 오류 배너를 띄우기 전에 조용히 재연결(초기 GET 재조회 + SSE 재구독)을 한두 번 시도하고, 정상 응답이 오면 배너와 팀원 카드 `연결 오류`를 즉시 해제합니다. 쓰기(`POST`/`PATCH` 등)가 네트워크 순단으로 실패하면 0.7초 뒤 1회 자동 재시도합니다.
-- **연결 수 절약(v22)**: 모바일 크롬의 동일 호스트 HTTP/1.1 동시 연결 제한(6개)을 피하려고 상시 SSE는 `messages`, `ig_calendar`, `claude_logs` 최대 3개만 엽니다. `todos`, `members`는 연결 시 초기 1회 `GET` 뒤 30초마다 폴링하고, 탭 전환·화면 복귀(`visibilitychange`)·할일 쓰기 직후에도 바로 최신으로 맞춥니다.
+- **지난 대화 보관함**: `/studio/messages`가 60건을 넘으면 매일 새벽 정리 스케줄이 오래된 것부터 옮겨 `/studio/messages_archive`에 최신 50건만 남깁니다(삭제하지 않고 이동). 앱은 `/studio/messages`만 5초 폴링으로 읽고, 보관함은 `📦 지난 대화 보기`를 눌렀을 때 `dbFetch`로 한 번만 읽습니다. 보관함이 수백~수천 건으로 늘어도 가볍도록(2026-12-18 v18) 처음에는 **최신 50건만 `[날짜·시각 · 보낸이 · 한 줄 제목(본문 첫 줄 요약)]` 목록**으로 그리고, 그 위 `📜 이전 대화 50건 더 보기 (남은 N건)` 버튼으로 50건씩 추가합니다. 목록에서 제목을 누르면 그 항목만 아코디언처럼 펼쳐져 전체 본문(링크 포함)이 보이고, `전체 펼치기/접기` 토글은 현재 그려진 항목에만 적용됩니다.
+- **요청 타임아웃**: 모든 REST 요청에 `AbortController` 타임아웃(읽기 12초, 쓰기·전송 10초)과 `Promise.race` 하드 타임아웃(읽기 12.5초, 쓰기 10.5초)이 걸려 있어 모바일 네트워크가 멈춰도 `전송 중...`에 갇히지 않습니다(실패 시 토스트 안내 + 입력 내용 유지). 대화·할일을 불러오지 못한 카드에는 `🔄 다시 연결` 버튼이 뜨고, 화면으로 돌아오거나(`visibilitychange` visible · `focus`) 네트워크가 복구될 때(`online`)는 오류 배너를 띄우기 전에 조용히 재조회(REST)를 한두 번 시도하고, 정상 응답이 오면 배너와 팀원 카드 `연결 오류`를 즉시 해제합니다. 쓰기(`POST`/`PATCH` 등)가 네트워크 순단으로 실패하면 0.7초 뒤 1회 자동 재시도합니다.
+- **연결 수 절약(v24)**: 모바일 크롬의 동일 호스트 HTTP/1.1 동시 연결 제한(6개)을 피하려고 상시 SSE(`EventSource`) 연결을 **모두 제거**해 평상시 연결 점유를 0개로 둡니다. 화면이 보이는 동안(`visible`)만 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)를 5초, `todos` · `members`를 15초 주기로 **순서대로(동시 1개)** `GET` 폴링하고, `hidden`이 되면 타이머를 완전히 멈춥니다. 화면 복귀(`visible` · `focus` · `online`) 시 즉시 1회, 탭 전환 시 그 탭의 데이터를 즉시, 메시지 전송·할일·일정 쓰기 성공 직후에는 해당 목록을 즉시 재조회합니다. 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 다시 시도합니다.
 
 ### 📅 인스타 달력 데이터 구조와 팀 협업 규칙
 
@@ -188,7 +190,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 - Firebase 설정·잠금 해제 상태·Claude API 키는 **오직 사용자의 브라우저 `localStorage`** 에만 저장되며 코드·저장소·서버로 전송되지 않습니다.
   - 저장 키: `kellyStudio.firebaseUrl`, `kellyStudio.unlockedHash`, `kellyStudio.claudeKey`, `kellyStudio.skin`(배경 스킨 선택)
   - **연결 해제**를 누르면 Firebase 주소가, **잠금**을 누르면 잠금 해제 표시가, Claude 키는 **삭제**를 누르면 지워집니다.
-- 로그인 토큰이나 외부 SDK를 쓰지 않습니다. DB 요청은 `?auth=` 없는 공개 REST/SSE 요청입니다.
+- 로그인 토큰이나 외부 SDK를 쓰지 않습니다. DB 요청은 `?auth=` 없는 공개 REST 요청입니다.
 - 잠금을 풀기 전에는 DB로 요청을 보내지 않습니다.
 - 사용자 입력은 모두 `textContent`로만 그려 외부에서 들어온 HTML이 실행되지 않습니다.
 
@@ -197,7 +199,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 ```
 index.html                 화면 구조 · 탭 · 잠금 화면 · 템플릿 (`styles.css?v=` · `app.js?v=` 버전 표기)
 styles.css                 스킨 4종(라벤더·피치·세이지·미드나잇) 글래스모피즘 테마, 반응형, PWA 스타일
-app.js                     UI 렌더링 · localStorage · 패스코드 잠금 · REST/SSE 동기화
+app.js                     UI 렌더링 · localStorage · 패스코드 잠금 · REST 폴링 동기화
 manifest.json              PWA 매니페스트 (홈 화면 추가)
 sw.js                      서비스 워커 (오프라인 앱 셸)
 icons/                     앱 아이콘 (SVG · PNG 192/512 · maskable · apple-touch)
@@ -217,5 +219,5 @@ python3 -m http.server 8000
 
 - 순수 HTML / CSS / JavaScript (프레임워크·빌드 도구·외부 SDK 없음)
 - 패스코드 잠금 — Web Crypto API `crypto.subtle.digest('SHA-256')` + 순수 JS SHA-256 fallback
-- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + SSE(`EventSource`) 스트림
+- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + 화면 활성 시에만 가벼운 `GET` 폴링(상시 SSE 없음)
 - Pretendard 웹폰트 (jsDelivr CDN) — 실패 시 시스템 한글 폰트로 대체
