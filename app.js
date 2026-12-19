@@ -11,7 +11,7 @@
  */
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
@@ -26,7 +26,9 @@ const DB_ROOT = 'studio';
 const ARCHIVE_PATH = `${DB_ROOT}/messages_archive`;
 const CONNECT_TIMEOUT_MS = 12000;
 const READ_TIMEOUT_MS = 15000;   // 읽기(GET) 응답 상한 — 모바일에서 응답이 없으면 끊는다
-const WRITE_TIMEOUT_MS = 12000;  // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 갇히지 않게
+const WRITE_TIMEOUT_MS = 8000;   // 쓰기(POST·PATCH·PUT·DELETE) 상한 — '전송 중...'에 오래 갇히지 않게(8초)
+const HARD_TIMEOUT_GRACE_MS = 500; // AbortController가 지연돼도 finally가 반드시 실행되게 하는 하드 타임아웃 여유
+const POLL_INTERVAL_MS = 30000;  // 상시 SSE 대신 REST 폴링으로 최신화하는 목록(todos·members) 주기
 
 
 /* ---------- 사람들 ---------- */
@@ -1650,7 +1652,9 @@ function dbUrl(path) {
 
 // Firebase Auth 토큰 없이 공개 REST 요청을 보낸다(루시아 연동 때문에 /studio는 공개 규칙).
 // 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
-// AbortController 타임아웃(읽기 15초, 쓰기/전송 12초)을 둔다.
+// AbortController 타임아웃(읽기 15초, 쓰기/전송 8초) + Promise.race 하드 타임아웃 안전망을 둔다.
+// AbortController가 지연돼도 하드 타임아웃(쓰기 8.5초)에 반드시 finally가 실행돼
+// '전송 중...' 버튼이 풀리고 에러 토스트가 뜬다.
 async function dbFetch(path, options = {}) {
   if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
 
@@ -1664,44 +1668,61 @@ async function dbFetch(path, options = {}) {
 
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   let timedOut = false;
-  let timer = null;
-  if (controller) {
-    timer = setTimeout(() => {
-      timedOut = true;
-      try { controller.abort(); } catch (_err) { /* ignore */ }
-    }, timeoutMs);
-  }
 
-  let res;
-  let text;
+  const abort = () => {
+    timedOut = true;
+    try { if (controller) controller.abort(); } catch (_err) { /* ignore */ }
+  };
+
+  const attempt = (async () => {
+    let res;
+    let text;
+    try {
+      res = await fetch(dbUrl(path), {
+        method,
+        headers: hasBody ? { 'Content-Type': 'application/json' } : {},
+        body: hasBody ? JSON.stringify(options.body) : undefined,
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 studio 경로 읽기·쓰기를 허용해 주세요.');
+      }
+
+      if (!res.ok) {
+        throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
+      }
+
+      text = await res.text();
+    } catch (err) {
+      if (err instanceof DbError) throw err;
+      if (timedOut) throw new DbError('timeout', timeoutMessage);
+      throw new DbError('network', 'Firebase에 연결하지 못했어요. 인터넷 연결이나 DB 주소를 확인해 주세요.');
+    }
+
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (_err) { return null; }
+  })();
+
+  let abortTimer = null;
+  let hardTimer = null;
+  const hardTimeout = new Promise((_, reject) => {
+    hardTimer = setTimeout(() => {
+      abort();
+      reject(new DbError('timeout', timeoutMessage));
+    }, timeoutMs + HARD_TIMEOUT_GRACE_MS);
+  });
+  if (controller) abortTimer = setTimeout(abort, timeoutMs);
+
   try {
-    res = await fetch(dbUrl(path), {
-      method,
-      headers: hasBody ? { 'Content-Type': 'application/json' } : {},
-      body: hasBody ? JSON.stringify(options.body) : undefined,
-      cache: 'no-store',
-      signal: controller ? controller.signal : undefined,
-    });
-
-    if (res.status === 401 || res.status === 403) {
-      throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 studio 경로 읽기·쓰기를 허용해 주세요.');
-    }
-
-    if (!res.ok) {
-      throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
-    }
-
-    text = await res.text();
-  } catch (err) {
-    if (err instanceof DbError) throw err;
-    if (timedOut) throw new DbError('timeout', timeoutMessage);
-    throw new DbError('network', 'Firebase에 연결하지 못했어요. 인터넷 연결이나 DB 주소를 확인해 주세요.');
+    return await Promise.race([attempt, hardTimeout]);
   } finally {
-    if (timer) clearTimeout(timer);
+    if (abortTimer) clearTimeout(abortTimer);
+    if (hardTimer) clearTimeout(hardTimer);
+    // 레이스가 먼저 끝난 뒤 attempt가 늦게 실패해도 처리되지 않은 거부로 남지 않게 한다.
+    attempt.catch(() => {});
   }
-
-  if (!text) return null;
-  try { return JSON.parse(text); } catch (_err) { return null; }
 }
 
 /* ---------- 실시간(SSE) 스트림 ---------- */
@@ -1730,10 +1751,87 @@ function setAtPath(root, path, value) {
 }
 
 function closeStreams() {
+  stopPolling();
   for (const entry of rt.streams) {
     try { entry.close(); } catch (_err) { /* ignore */ }
   }
   rt.streams = [];
+}
+
+/* ---------- 폴링 목록 (할일·멤버) ---------- */
+
+// 모바일 크롬은 같은 호스트(firebaseio.com)에 HTTP/1.1 연결을 6개까지만 동시에 연다.
+// 상시 SSE는 messages · ig_calendar · claude_logs 3개만 쓰고, todos · members는
+// 초기 1회 GET + 30초 간격 폴링(탭 전환 · 화면 복귀 · 쓰기 직후 즉시 최신화)으로 읽는다.
+let pollTimer = null;
+let pollInFlight = false;
+let pollInFlightGen = -1;
+let pollAgain = false;
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  pollAgain = false;
+}
+
+function startPolling(gen) {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    if (state.mode !== 'connected' || gen !== rt.gen) return;
+    if (document.visibilityState === 'hidden') return; // 백그라운드에서는 요청하지 않는다
+    refreshPolledLists();
+  }, POLL_INTERVAL_MS);
+}
+
+/** todos·members를 REST로 읽어 최신화한다. 동시 연결을 아끼려고 todos → members 순서로 하나씩 읽는다. */
+async function refreshPolledLists(options = {}) {
+  if (state.mode !== 'connected') return;
+  const gen = rt.gen;
+  if (pollInFlight) {
+    if (pollInFlightGen === gen) {
+      pollAgain = true;
+      return;
+    }
+    // 끊긴 이전 연결(다른 gen)의 요청이 아직 정리 중이면 새 세대 요청은 기다리지 않고 진행한다.
+  }
+  pollInFlight = true;
+  pollInFlightGen = gen;
+  try {
+    do {
+      pollAgain = false;
+      let firstError = null;
+
+      try {
+        const todosVal = await dbFetch(`${DB_ROOT}/todos`, { timeoutMs: 10000 });
+        if (state.mode !== 'connected' || gen !== rt.gen) return;
+        todos = snapshotToTodos(todosVal);
+        loaded.todos = true;
+        renderTodo();
+      } catch (err) {
+        if (state.mode !== 'connected' || gen !== rt.gen) return;
+        firstError = err;
+      }
+
+      try {
+        const membersVal = await dbFetch(`${DB_ROOT}/members`, { timeoutMs: 10000 });
+        if (state.mode !== 'connected' || gen !== rt.gen) return;
+        memberData = snapshotToMembers(membersVal);
+        loaded.members = true;
+        renderMembers();
+      } catch (err) {
+        if (state.mode !== 'connected' || gen !== rt.gen) return;
+        if (!firstError) firstError = err;
+      }
+
+      // 최초 연결 때 실패하면 connectRealtime()의 catch가 오류 배너·재연결을 맡는다.
+      // 폴링 중 일시 오류는 조용히 넘기고 다음 주기에 다시 시도한다.
+      if (firstError && options.initial) throw firstError;
+    } while (pollAgain && state.mode === 'connected' && gen === rt.gen);
+  } finally {
+    if (pollInFlightGen === gen) pollInFlight = false;
+  }
 }
 
 function markStreamOpen() {
@@ -1891,16 +1989,6 @@ async function connectRealtime() {
         loaded.messages = true;
         renderChat();
       }, gen),
-      startStream(`${DB_ROOT}/todos`, (val) => {
-        todos = snapshotToTodos(val);
-        loaded.todos = true;
-        renderTodo();
-      }, gen),
-      startStream(`${DB_ROOT}/members`, (val) => {
-        memberData = snapshotToMembers(val);
-        loaded.members = true;
-        renderMembers();
-      }, gen),
       startStream(`${DB_ROOT}/ig_calendar`, (val) => {
         igCalendar = snapshotToIgCalendar(val);
         loaded.ig = true;
@@ -1911,7 +1999,10 @@ async function connectRealtime() {
         loaded.claude = true;
         renderClaudeLogs();
       }, gen),
+      // todos·members는 상시 SSE 대신 초기 1회 GET(+ 이후 30초 폴링)으로 읽는다.
+      refreshPolledLists({ initial: true }),
     ]);
+    if (gen === rt.gen) startPolling(gen);
   } catch (err) {
     if (gen !== rt.gen) return;
     if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
@@ -2169,6 +2260,7 @@ const TAB_NAMES = ['chat', 'todo', 'insta', 'claude', 'settings'];
 function setActiveTab(name, options = {}) {
   const { focus = false, updateHash = true } = options;
   const tabName = TAB_NAMES.includes(name) ? name : 'chat';
+  const changed = state.activeTab !== tabName;
   state.activeTab = tabName;
 
   for (const btn of $$('.tab')) {
@@ -2198,6 +2290,8 @@ function setActiveTab(name, options = {}) {
     const activeBtn = $(`.tab[data-tab="${tabName}"]`);
     if (activeBtn) activeBtn.focus();
   }
+  // 할일·멤버는 SSE가 아니라 폴링으로 읽으므로, 탭을 옮길 때마다 최신으로 맞춘다.
+  if (changed && state.mode === 'connected') refreshPolledLists();
 }
 
 function initialTabFromHash() {
@@ -4368,15 +4462,24 @@ function bindEvents() {
   const errorRetryBtn = $('#errorRetryBtn');
   if (errorRetryBtn) errorRetryBtn.addEventListener('click', retryConnect);
 
-  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 다시 맺는다.
+  // 모바일 백그라운드 복귀·네트워크 복구 시 끊긴 연결을 자동으로 다시 맺고,
+  // SSE가 살아 있으면 폴링 목록(todos·members)만 즉시 최신화한다.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
-    if (!shouldAutoReconnect()) return;
-    connectRealtime();
+    if (state.mode !== 'connected') return;
+    if (shouldAutoReconnect()) {
+      connectRealtime();
+      return;
+    }
+    refreshPolledLists();
   });
   window.addEventListener('online', () => {
-    if (!shouldAutoReconnect()) return;
-    connectRealtime();
+    if (state.mode !== 'connected') return;
+    if (shouldAutoReconnect()) {
+      connectRealtime();
+      return;
+    }
+    refreshPolledLists();
   });
 
   // 할일 추가
@@ -4412,6 +4515,7 @@ function bindEvents() {
           renderTodo();
         }
         titleEl.focus();
+        refreshPolledLists(); // todos는 SSE가 아니라 폴링 목록이라 쓰기 직후 바로 최신화
       } catch (err) {
         handleWriteError(err, '할일을 추가하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
       }
@@ -4443,6 +4547,7 @@ function bindEvents() {
         } catch (err) {
           handleWriteError(err, '할일을 변경하지 못했어요. Firebase 규칙과 연결 상태를 확인해 주세요.');
         }
+        refreshPolledLists(); // todos는 SSE가 아니라 폴링 목록이라 쓰기 직후 바로 최신화
         return;
       }
 

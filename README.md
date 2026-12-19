@@ -3,7 +3,7 @@
 Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시아(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
 
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
-- **실시간 동기화**: Firebase Realtime Database (REST + SSE 스트림)
+- **실시간 동기화**: Firebase Realtime Database (REST + SSE 스트림 3개 + 할일·멤버 30초 폴링)
 - **잠금**: 간단한 **패스코드 1개** 잠금 화면 (브라우저에서 SHA-256 해시로 검증)
 - **배경 스킨 4종**: 라벤더 미스트(기본) · 피치 블라썸 · 모닝 세이지 · 미드나잇 — 상단 칩으로 원터치 전환, `localStorage`에 기억(잠금 화면에도 적용)
 - **설치**: 모바일·PC 브라우저에서 홈 화면에 추가(PWA) 지원
@@ -21,6 +21,8 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
 
 > **v21**: 상단 탭이 `사내 채팅방 · 할일 보드 · 📅 인스타 · 🤖 클로드 · 연동 설정` 5개가 되면서, 모바일(≤760px) 탭바는 글자·패딩을 줄인 컴팩트 배치(필요 시 가로 스크롤)로 390px 폭에서도 겹침·잘림이 없습니다.
+>
+> **v22**: 모바일 크롬에서 `보내기`가 `전송 중...`에 멈추던 문제를 고쳤습니다. 같은 호스트에 HTTP/1.1 연결을 6개까지만 여는 제한에 걸리지 않도록 상시 SSE를 `messages · ig_calendar · claude_logs` **3개**로 줄이고, `todos · members`는 초기 1회 GET + **30초 간격 폴링**(탭 전환·화면 복귀·할일 쓰기 직후 즉시 최신화)으로 읽습니다. 쓰기 타임아웃은 8초로 줄이고 `Promise.race` 하드 타임아웃(8.5초) 안전망을 더해 `전송 중...` 버튼이 반드시 풀리게 했습니다.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
@@ -87,7 +89,7 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
 | 지난 대화 보관함 | `/studio/messages_archive/{pushId}` | `/studio/messages`와 같은 필드(`sender`, `text`, `ts`) | 앱에서는 읽기 전용(📦 지난 대화 보기 클릭 시 REST 1회 조회). 하루 정리 스케줄이 60건 초과분을 옮겨 둡니다 |
 | 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
-| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 실시간 표시(읽기) |
+| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(초기 1회 GET + 30초 폴링) |
 | 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
 | 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
@@ -124,7 +126,8 @@ studio/
 - `detail`·`links`·`subtitle`는 선택 필드입니다. `subtitle`은 카드 제목 바로 아래에 현재 진행 내용(회차·단계)을 작은 강조 줄로 표시하고, `오늘의 현황` 내역의 한 줄 요약으로도 우선 사용합니다(없으면 `detail` 첫 줄). `links`는 `http://` 또는 `https://` URL만 표시하고, 그 밖의 스킴은 무시합니다. 채팅 메시지 안의 URL도 `http(s)://`만 링크로 만들고, 모든 텍스트는 `textContent`·텍스트 노드로만 그립니다.
 - `category`는 선택 필드입니다. 없으면 카드 배지가 제목의 `[EYE-001]`·`[IG-001]`·`스튜디오`/`오피스` 표시로 자동 추론되고, 그 밖에는 `life`(일상 · 기타)로 표시됩니다. 알 수 없는 값도 같은 방식으로 추론합니다.
 - **지난 대화 보관함**: `/studio/messages`가 60건을 넘으면 매일 새벽 정리 스케줄이 오래된 것부터 옮겨 `/studio/messages_archive`에 최신 50건만 남깁니다(삭제하지 않고 이동). 앱은 `/studio/messages`만 실시간(SSE)으로 구독하고, 보관함은 `📦 지난 대화 보기`를 눌렀을 때 `dbFetch`로 한 번만 읽습니다. 보관함이 수백~수천 건으로 늘어도 가볍도록(2026-12-18 v18) 처음에는 **최신 50건만 `[날짜·시각 · 보낸이 · 한 줄 제목(본문 첫 줄 요약)]` 목록**으로 그리고, 그 위 `📜 이전 대화 50건 더 보기 (남은 N건)` 버튼으로 50건씩 추가합니다. 목록에서 제목을 누르면 그 항목만 아코디언처럼 펼쳐져 전체 본문(링크 포함)이 보이고, `전체 펼치기/접기` 토글은 현재 그려진 항목에만 적용됩니다.
-- **요청 타임아웃**: 모든 REST 요청에 `AbortController` 타임아웃(읽기 15초, 쓰기·전송 12초)이 걸려 있어 모바일 네트워크가 멈춰도 `전송 중...`에 갇히지 않습니다(실패 시 토스트 안내 + 입력 내용 유지). 대화·할일을 불러오지 못한 카드에는 `🔄 다시 연결` 버튼이 뜨고, 화면으로 돌아오거나(`visibilitychange`) 네트워크가 복구될 때(`online`) 끊긴 연결을 자동으로 다시 맺습니다.
+- **요청 타임아웃**: 모든 REST 요청에 `AbortController` 타임아웃(읽기 15초, 쓰기·전송 8초)과 `Promise.race` 하드 타임아웃(읽기 15.5초, 쓰기 8.5초)이 걸려 있어 모바일 네트워크가 멈춰도 `전송 중...`에 갇히지 않습니다(실패 시 토스트 안내 + 입력 내용 유지). 대화·할일을 불러오지 못한 카드에는 `🔄 다시 연결` 버튼이 뜨고, 화면으로 돌아오거나(`visibilitychange`) 네트워크가 복구될 때(`online`) 끊긴 연결을 자동으로 다시 맺습니다.
+- **연결 수 절약(v22)**: 모바일 크롬의 동일 호스트 HTTP/1.1 동시 연결 제한(6개)을 피하려고 상시 SSE는 `messages`, `ig_calendar`, `claude_logs` 최대 3개만 엽니다. `todos`, `members`는 연결 시 초기 1회 `GET` 뒤 30초마다 폴링하고, 탭 전환·화면 복귀(`visibilitychange`)·할일 쓰기 직후에도 바로 최신으로 맞춥니다.
 
 ### 📅 인스타 달력 데이터 구조와 팀 협업 규칙
 
