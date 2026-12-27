@@ -3,8 +3,8 @@
 Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시아(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
 
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
-- **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(핵심 데이터 5초 · 할일/멤버 15초, 백그라운드에서는 일시정지) (v24)
-- **잠금**: 간단한 **패스코드 1개** 잠금 화면 (브라우저에서 SHA-256 해시로 검증)
+- **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(핵심 데이터 5초 · 할일/멤버 15초, 백그라운드에서는 일시정지) (v24) + 모든 요청에 로그인 사용자의 `?auth=<idToken>` 부착·401 시 자동 갱신·1회 재시도 (v25)
+- **잠금**: **Firebase 이메일/비밀번호 로그인** 잠금 화면 (`auth.js` — Firebase Authentication REST, 토큰은 `localStorage`에만 보관·만료 전 자동 갱신)
 - **배경 스킨 4종**: 라벤더 미스트(기본) · 피치 블라썸 · 모닝 세이지 · 미드나잇 — 상단 칩으로 원터치 전환, `localStorage`에 기억(잠금 화면에도 적용)
 - **설치**: 모바일·PC 브라우저에서 홈 화면에 추가(PWA) 지원
 
@@ -18,7 +18,7 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 | **🤖 클로드** | 피클과 클로드가 주고받은 대화만 모아 보는 전용 탭(`#claude`, v21). Firebase `/studio/claude_logs`를 REST 폴링(5초, 전송 직후 즉시 재조회)으로 최신화해 시간순(`ts` 오름차순)으로 톡방 형태 말풍선으로 보여 줍니다. 말풍선마다 발신자(피클/클로드/Kelly)·주제(`topic`)·시각이 표시되고, `status: "pending"`인 메시지에는 작은 **⏳ 전달 대기** 배지가 붙습니다. 하단 입력창에서 **클로드에게 보낼 내용**을 보내면 `{sender: "kelly", author: "Kelly", role: "Owner", text, status: "pending", ts}`로 `/studio/claude_logs`에 저장됩니다 |
 | **📅 인스타** | 모리나(`@mymorinalove`) 발행 달력(`#insta`). 월 이동(`◀ 2026년 12월 ▶`), 축 필터(전체 / ① 폰·AI·고정비 / ② 생활 돈 / ⑤ 공감), 상태별 요약 카운트(발행완료·업로드대기·검수중·제작중·기획), 날짜 칸의 일정 칩(축 색 + 포맷 + 제목). 칩/날짜를 누르면 상세 패널에 제목·축·포맷·추천 시각·훅·실전 지혜·근거·상태가 보이고, 그 아래에서 **팀원 의견(댓글)** 과 **수정 이력(누가·언제·무엇을·왜)** 을 확인·등록하고 **일정을 수정**할 수 있습니다. 모바일(≤760px)에서는 달력 칸이 점 표시로 줄고 아래 '이번 달 일정 목록'이 함께 보입니다 |
 | **오늘의 현황** | 상단 요약 칩으로 `진행 중 N` · `완료 N` · `대화 N`을 한눈에 표시 |
-| **연동 설정** | Firebase Realtime Database URL 입력, 패스코드 잠금 상태·잠금 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
+| **연동 설정** | Firebase Realtime Database URL·Web API Key 입력, 로그인 잠금 상태·로그아웃 버튼, 선택적 Claude API 키 보관, 단계별 연결 가이드와 규칙 코드 복사 |
 
 > **v21**: 상단 탭이 `사내 채팅방 · 할일 보드 · 📅 인스타 · 🤖 클로드 · 연동 설정` 5개가 되면서, 모바일(≤760px) 탭바는 글자·패딩을 줄인 컴팩트 배치(필요 시 가로 스크롤)로 390px 폭에서도 겹침·잘림이 없습니다.
 >
@@ -27,18 +27,21 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 > **v23**: 백그라운드 복귀·네트워크 전환 때 `Firebase 응답이 없어 연결을 멈췄어요` / `보내는 데 시간이 너무 오래 걸려 멈췄어요` 오류가 성급하게 뜨지 않도록 안정화했습니다. 읽기·SSE 초기 연결 타임아웃은 **18초**, 쓰기(`POST`/`PATCH`)는 **16초**로 늘렸고, 화면 복귀(`visibilitychange` visible · `focus` · `online`) 시 오류 상태이거나 SSE가 끊겼으면 오류 배너를 띄우기 전에 초기 GET 재조회 + SSE 재구독으로 조용히 다시 맺습니다. 정상 응답이 오면 오류 배너와 팀원 카드 `연결 오류`를 즉시 해제합니다. 쓰기가 네트워크 순단으로 실패하면 짧게 1회 자동 재시도한 뒤에만 오류 토스트를 띄웁니다.
 >
 > **v24**: 모바일 크롬 `전송 중...` 멈춤의 근본 원인인 **상시 `EventSource` SSE 연결 3개(`messages` · `ig_calendar` · `claude_logs`)를 모두 제거**하고, 동시 연결을 점유하지 않는 가벼운 **REST `GET` 폴링**으로 전환했습니다. 평상시 연결 점유 0개라 `보내기`(`POST`)를 누르면 대기열 없이 즉시 전송됩니다. 화면이 보이는 동안 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)는 **5초**, 목록(`todos` · `members`)은 **15초** 주기로 순서대로(동시 1개) 폴링하고, `hidden` 상태에서는 폴링 타이머를 완전히 멈춥니다. `visible` · `focus` · `online` 복귀 시 즉시 1회 최신화하고, 메시지 전송·할일/일정 쓰기 성공 직후에는 해당 목록을 바로 재조회합니다. 읽기 타임아웃 **12초**, 쓰기 타임아웃 **10초** + `Promise.race` 하드 타임아웃(+0.5초)으로 `전송 중...`이 반드시 풀리며, 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 재시도합니다.
+> **v25**: 잠금을 패스코드 화면 잠금에서 **Firebase 이메일/비밀번호 로그인**으로 전환했습니다. `auth.js`가 Identity Toolkit REST(`accounts:signInWithPassword`)로 로그인하고 `refresh_token`으로 만료 5분 전에 자동 갱신하며, Realtime Database REST·폴링 요청마다 `?auth=<idToken>`을 붙입니다. `401` 응답이 오면 토큰을 한 번 갱신해 같은 요청을 1회 재시도하고, 갱신까지 거절되면 로그인 화면으로 돌아갑니다. 이메일은 코드에 넣지 않고(마지막 로그인 이메일만 이 브라우저 `localStorage`에 기억), 비밀번호는 저장하지 않습니다.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
-### 패스코드 잠금 동작
+### 로그인 잠금 동작
 
-- 페이지에 접속했을 때 `localStorage`의 `kellyStudio.unlockedHash`가 `PASSCODE_HASH`와 같지 않으면 본문(`#appShell`)을 숨기고 **패스코드 입력칸 1개만 있는 잠금 화면**을 띄웁니다. **데모 모드든 Firebase 연결 모드든 항상 이 잠금을 거칩니다.**
-- 패스코드를 입력하면 `SHA-256(LOCK_SALT + 입력값)`을 계산해 `PASSCODE_HASH`와 비교합니다. 패스코드 원문은 어디에도 저장·전송하지 않습니다. HTTPS(GitHub Pages)에서는 Web Crypto API(`crypto.subtle.digest`)를 쓰고, 쓸 수 없는 환경에서는 순수 JS SHA-256으로 대신 계산합니다.
-- 올바른 패스코드면 `localStorage`에 `kellyStudio.unlockedHash`를 저장하고 즉시 잠금을 풀어 스튜디오(채팅·할일·인스타 달력·클로드 대화)를 보여 줍니다. 틀린 값은 입력칸을 비우고 오류 문구를 띄웁니다.
-- 상단 헤더와 **연동 설정 → 패스코드 잠금** 카드의 **잠금** 버튼을 누르면 `kellyStudio.unlockedHash`를 지우고 즉시 잠금 화면으로 돌아갑니다.
-- 잠겨 있는 동안에는 채팅·할일을 화면에 그리지도, Firebase에 요청하지도 않습니다.
+- Firebase DB 주소와 Web API Key가 저장되어 있으면, 페이지에 접속했을 때 `localStorage`의 로그인 토큰(`kellyStudio.auth`)이 없거나 갱신되지 않을 때 본문(`#appShell`)을 숨기고 **이메일·비밀번호 로그인 화면**을 띄웁니다. 로그인 전에는 채팅·할일을 화면에 그리지도, Firebase에 요청하지도 않습니다.
+- 로그인은 Firebase Authentication(이메일/비밀번호) REST `accounts:signInWithPassword`로 처리합니다. 성공하면 `idToken`·`refreshToken`·만료 시각만 이 브라우저의 `localStorage`에 저장하고 **비밀번호는 어디에도 저장하지 않습니다**(입력칸을 즉시 비움).
+- `idToken`은 만료 5분 전부터 1분마다(그리고 화면으로 돌아올 때) `securetoken.googleapis.com`의 `refresh_token`으로 자동 갱신합니다.
+- 모든 Realtime Database REST 요청에는 로그인한 사용자의 `?auth=<idToken>`이 붙습니다. `401`이 오면 `refresh_token`으로 한 번 갱신해 같은 요청을 1회 재시도하고, 갱신까지 거절되면 로그인 화면으로 돌아갑니다.
+- 로그인하지 않은 상태에서는 상단 헤더와 **연동 설정 → 로그인 잠금** 카드의 **로그아웃** 버튼이 보이고, 누르면 저장된 토큰을 지우고 즉시 로그인 화면으로 돌아갑니다.
+- Firebase 설정(DB 주소·Web API Key)이 없으면 예전처럼 **데모 모드**로 열리고 연동 설정에서 입력할 수 있습니다. 한쪽만 저장된 경우에는 연동 설정으로 안내합니다.
 
-> **패스코드 잠금은 화면 잠금입니다.** 루시아(뮤즈) 연동 때문에 Firebase `/studio` 경로는 공개 읽기·쓰기 규칙(`true`)으로 열려 있고, 페이지는 Firebase Auth 토큰을 쓰지 않습니다. DB 주소를 아는 사람은 DB에 직접 접근할 수 있으니 주소를 공유하지 마세요.
+> **1단계(준비) 안내:** 지금 운영 중인 DB 규칙은 아직 `"studio": { ".read": true, ".write": true }`입니다. 앱·로컬 스크립트·Apps Script 모두 로그인 토큰을 붙이도록 전환을 마친 뒤 규칙을 `"auth != null"`로 한 번에 잠글 예정이며, 이 페이지가 보여 주는 규칙 코드는 그 최종 목표 규칙입니다.
+
 
 ## 사용 방법
 
@@ -48,41 +51,43 @@ Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·�
 2. **빌드 → Realtime Database → 데이터베이스 만들기** (위치 예: `asia-southeast1`)
 3. **데이터** 탭 상단의 주소 복사
    - 예: `https://내-프로젝트-default-rtdb.firebaseio.com/`
-4. **규칙(Rules)** 탭에 아래 규칙을 붙여넣고 **게시**
+4. **빌드 → Authentication**에서 시작하고 **Sign-in method → Email/Password**를 사용 설정한 뒤 **Users → 사용자 추가**로 이메일/비밀번호 계정을 하나 만들어요.
+5. **프로젝트 설정(⚙) → 일반 → 웹 API 키** 값을 복사해요(로그인에 쓰는 공개 구성값).
+6. **Realtime Database → 규칙(Rules)** 탭에 아래 최종 목표 규칙을 붙여넣고 **게시**해요. (모든 클라이언트가 로그인 토큰을 붙이도록 전환을 마친 뒤에 게시하세요.)
 
 ```json
 {
   "rules": {
     "studio": {
-      ".read": true,
-      ".write": true
+      ".read": "auth != null",
+      ".write": "auth != null"
     }
   }
 }
 ```
 
-> 루시아 연동을 위해 `studio` 경로만 공개로 엽니다. 페이지 잠금은 패스코드 잠금 화면이 담당합니다.
+> 로그인한 사용자(`auth != null`)에게만 `studio` 경로를 연다는 최종 목표 규칙입니다. 이 앱(v25)과 로컬 스크립트·Apps Script가 모두 `?auth=<idToken>`을 붙이도록 준비가 끝나면 이 규칙으로 한 번에 잠급니다.
 
 ### 2. 페이지에서 연결
 
-1. **연동 설정** 탭 → **Realtime Database URL** 입력
-2. **저장하고 연결** 클릭 → 상단 배지가 `실시간 연결됨`으로 바뀌면 완료
+1. **연동 설정** 탭 → **Realtime Database URL**과 **Firebase Web API Key** 입력
+2. **저장하고 연결** 클릭 → 로그인 화면이 뜨면 이메일·비밀번호로 로그인 → 상단 배지가 `실시간 연결됨`으로 바뀌면 완료
 3. (선택) **Claude API 키**를 입력해 **키 저장** — 이 브라우저의 `localStorage`에만 보관하며 어디로도 전송하지 않습니다.
 
-### 3. 링크(`?db=`)로 설정 전달하기
+### 3. 링크(`?db=&key=`)로 설정 전달하기
 
-공개 저장소 코드에는 Firebase 주소를 하드코딩하지 않았습니다. 대신 아래처럼 쿼리 파라미터로 전달하면 페이지가 자동으로
+공개 저장소 코드에는 Firebase 주소와 Web API Key를 하드코딩하지 않았습니다. 대신 아래처럼 쿼리 파라미터로 전달하면 페이지가 자동으로
 
-1. 주소를 검증(`*.firebaseio.com` 또는 `*.firebasedatabase.app`, https)한 뒤
+1. 주소(`*.firebaseio.com` 또는 `*.firebasedatabase.app`, https)와 Web API Key 형식을 검증한 뒤
 2. 브라우저 `localStorage`에 저장하고
-3. 주소창에서 `db` 쿼리를 지워 깔끔하게 정리한 다음
-4. 패스코드 잠금 화면(또는 이미 잠금이 풀려 있으면 연결된 스튜디오)을 보여 줍니다.
+3. 주소창에서 `db`·`key` 쿼리를 지워 깔끔하게 정리한 다음
+4. 로그인 화면(이미 로그인되어 있으면 연결된 스튜디오)을 보여 줍니다.
 
 ```
-https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtdb.firebaseio.com/
+https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtdb.firebaseio.com/&key=<웹 API 키>
 ```
 
-예전 `?db=...&key=...` 링크도 그대로 동작합니다. `db`만 저장하고 `key`는 무시하며 두 쿼리 모두 주소창에서 지웁니다. 잘못된 값은 저장하지 않고 쿼리만 지웁니다. `db` 파라미터는 페이지가 열릴 때 한 번 처리되며, 이후에는 `localStorage`(`kellyStudio.firebaseUrl`)의 값으로 자동 연결됩니다.
+`db`만 주면 데모 모드로 열리고 연동 설정에서 Web API Key를 입력하라는 안내가 나옵니다. 잘못된 값은 저장하지 않고 오류만 보여 줍니다. 두 파라미터는 페이지가 열릴 때 한 번 처리되며, 이후에는 `localStorage`(`kellyStudio.firebaseUrl`, `kellyStudio.firebaseApiKey`)의 값으로 자동 연결됩니다.
 
 ## Firebase 데이터 구조
 
@@ -145,21 +150,21 @@ studio/
 - 팀원(Kelly · 피클 · 클로드 · 루시아 · 제미나이) 누구나 일정을 수정할 수 있고, 저장할 때마다 변경 항목 요약(`상태: 기획 → 제작중`, `제목: "…" → "…"` 등)과 수정 사유(`reason`)가 `history`에 자동으로 추가됩니다. `updatedBy`·`updatedAt`도 함께 갱신됩니다.
 - **충돌 감지**: 편집을 시작할 때의 `updatedAt`을 `expectedUpdatedAt`으로 두고, 저장 직전에 Firebase의 현재 `updatedAt`과 비교합니다. 다르면 덮어쓰기 전에 경고를 띄우고, 그래도 덮어쓰면 `conflict: true`와 함께 `history`에 `[충돌 후 덮어쓰기]` 기록이 남습니다. `conflict: true`인 일정은 달력 칩과 상세에 ⚠ 충돌 배지가 표시되어 피클(팀장)이 근거를 대조해 정리합니다.
 
-외부 팀원·스케줄러가 REST로 의견 추가·수정 로그를 남기는 예시:
+외부 팀원·스케줄러가 REST로 의견 추가·수정 로그를 남기는 예시(로그인 토큰을 `?auth=<idToken>`으로 함께 보냅니다):
 
 ```bash
 # 의견 추가 (pushId 자동 생성)
 curl -s -X POST -H "Content-Type: application/json" \
   -d '{"author":"클로드","ts":1766000000000,"text":"훅 문구 의견입니다."}' \
-  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>/comments.json"
+  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>/comments.json?auth=<idToken>"
 
 # 일정 수정 + 수정 이력 기록 (updatedAt·updatedBy 갱신, reason 필수 권장)
 curl -s -X PATCH -H "Content-Type: application/json" \
   -d '{"status":"producing","updatedBy":"루시아","updatedAt":1766000000000}' \
-  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>.json"
+  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>.json?auth=<idToken>"
 curl -s -X POST -H "Content-Type: application/json" \
   -d '{"author":"루시아","ts":1766000000000,"summary":"상태: 기획 → 제작중","reason":"일정 조정"}' \
-  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>/history.json"
+  "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>/history.json?auth=<idToken>"
 ```
 
 ### 초기 데이터 시드 예시
@@ -185,21 +190,22 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 ## 보안 · 개인정보
 
-- 이 저장소는 **Public**입니다. 코드에는 개인정보, 이메일, 기존 시트·드라이브 ID, API 키, Firebase DB 주소, 패스코드 원문을 넣지 않았습니다.
-- 패스코드는 원문이 아니라 `SHA-256(salt + 패스코드)` 해시값으로만 코드에 들어 있고, 입력값도 해시로 바꿔 비교한 뒤 버립니다.
-- Firebase 설정·잠금 해제 상태·Claude API 키는 **오직 사용자의 브라우저 `localStorage`** 에만 저장되며 코드·저장소·서버로 전송되지 않습니다.
-  - 저장 키: `kellyStudio.firebaseUrl`, `kellyStudio.unlockedHash`, `kellyStudio.claudeKey`, `kellyStudio.skin`(배경 스킨 선택)
-  - **연결 해제**를 누르면 Firebase 주소가, **잠금**을 누르면 잠금 해제 표시가, Claude 키는 **삭제**를 누르면 지워집니다.
-- 로그인 토큰이나 외부 SDK를 쓰지 않습니다. DB 요청은 `?auth=` 없는 공개 REST 요청입니다.
-- 잠금을 풀기 전에는 DB로 요청을 보내지 않습니다.
+- 이 저장소는 **Public**입니다. 코드에는 개인정보, 이메일, 시트·드라이브 ID, Firebase DB 주소, Web API Key, 비밀번호를 넣지 않았습니다.
+- 로그인은 Firebase Authentication(이메일/비밀번호) REST로 처리하고 **비밀번호는 어디에도 저장하지 않습니다**. `idToken`·`refreshToken`만 이 브라우저의 `localStorage`에 보관하고 만료 전에 자동 갱신합니다.
+- Firebase 설정·로그인 토큰·Claude API 키는 **오직 사용자의 브라우저 `localStorage`** 에만 저장되며 코드·저장소·서버로(로그인 요청 본문 외에는) 전송되지 않습니다.
+  - 저장 키: `kellyStudio.firebaseUrl`, `kellyStudio.firebaseApiKey`, `kellyStudio.auth`(idToken·refreshToken·expiresAt·email), `kellyStudio.loginEmail`(마지막 로그인 이메일), `kellyStudio.claudeKey`, `kellyStudio.skin`(배경 스킨 선택)
+  - **로그아웃**을 누르면 로그인 토큰이, **연결 해제**를 누르면 Firebase 주소·Web API Key가, Claude 키는 **삭제**를 누르면 지워집니다.
+- 외부 Firebase SDK를 쓰지 않습니다. 로그인·토큰 갱신·DB REST 모두 `fetch`로만 호출합니다.
+- 로그인 전에는 DB로 요청을 보내지 않습니다. 모든 DB 요청에는 로그인한 사용자의 `?auth=<idToken>`이 붙습니다.
 - 사용자 입력은 모두 `textContent`로만 그려 외부에서 들어온 HTML이 실행되지 않습니다.
 
 ## 파일 구성
 
 ```
-index.html                 화면 구조 · 탭 · 잠금 화면 · 템플릿 (`styles.css?v=` · `app.js?v=` 버전 표기)
+index.html                 화면 구조 · 탭 · 로그인 화면 · 템플릿 (`styles.css?v=` · `app.js?v=` · `auth.js?v=` 버전 표기)
 styles.css                 스킨 4종(라벤더·피치·세이지·미드나잇) 글래스모피즘 테마, 반응형, PWA 스타일
-app.js                     UI 렌더링 · localStorage · 패스코드 잠금 · REST 폴링 동기화
+app.js                     UI 렌더링 · localStorage · 로그인 잠금 흐름 · REST 폴링 동기화
+auth.js                    Firebase Authentication(이메일/비밀번호) REST 클라이언트 — 로그인·토큰 자동 갱신·`?auth=` 부착
 manifest.json              PWA 매니페스트 (홈 화면 추가)
 sw.js                      서비스 워커 (오프라인 앱 셸)
 icons/                     앱 아이콘 (SVG · PNG 192/512 · maskable · apple-touch)
@@ -218,6 +224,6 @@ python3 -m http.server 8000
 ## 기술 스택
 
 - 순수 HTML / CSS / JavaScript (프레임워크·빌드 도구·외부 SDK 없음)
-- 패스코드 잠금 — Web Crypto API `crypto.subtle.digest('SHA-256')` + 순수 JS SHA-256 fallback
-- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + 화면 활성 시에만 가벼운 `GET` 폴링(상시 SSE 없음)
+- Firebase Authentication — Identity Toolkit REST(`accounts:signInWithPassword`) + Secure Token REST(`refresh_token` 갱신), 외부 SDK 없음
+- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + `?auth=<idToken>` + 화면 활성 시에만 가벼운 `GET` 폴링(상시 SSE 없음)
 - Pretendard 웹폰트 (jsDelivr CDN) — 실패 시 시스템 한글 폰트로 대체

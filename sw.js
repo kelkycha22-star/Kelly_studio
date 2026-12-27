@@ -1,14 +1,15 @@
 /* Kelly 스튜디오 — service worker (offline shell) */
 
-const CACHE_NAME = 'kelly-studio-v24';
+const CACHE_NAME = 'kelly-studio-v25';
 // index.html의 ?v= 값과 맞춰 둔다. 자산 내용이 바뀌면 이 값을 올리면
 // (index.html의 쿼리도 같은 값으로) 새 자산이 즉시 내려간다.
-const ASSET_VERSION = '24';
+const ASSET_VERSION = '25';
 const APP_SHELL = [
   './',
   './index.html',
   `./styles.css?v=${ASSET_VERSION}`,
   `./app.js?v=${ASSET_VERSION}`,
+  `./auth.js?v=${ASSET_VERSION}`,
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',
@@ -37,7 +38,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return; // Firebase SDK·폰트 CDN은 브라우저에 맡김
+  if (url.origin !== self.location.origin) return; // Firebase·폰트 CDN은 브라우저에 맡김
 
   event.respondWith(
     fetch(request)

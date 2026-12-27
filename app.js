@@ -1,26 +1,24 @@
-/* Kelly 스튜디오 — app.js
+/* Kelly 스튜디오 — app.js (v25)
  *
  * - 정적 페이지(GitHub Pages) 하나로 동작한다. 빌드·외부 SDK 없음.
- * - Firebase Realtime Database 주소·Claude API 키는
+ * - Firebase Realtime Database 주소·Web API Key·Claude API 키는
  *   이 브라우저의 localStorage에만 저장된다. 저장소 코드나 서버로 보내지 않는다.
- * - 페이지는 간단한 **패스코드 1개 잠금 화면**을 거쳐야 열린다. 패스코드는 원문이
- *   아니라 SHA-256 해시로만 비교한다(Web Crypto API, 없으면 순수 JS fallback).
- * - Firebase DB(`/studio`)는 루시아 연동 때문에 공개 읽기·쓰기로 열려 있어
- *   Firebase Auth 토큰은 쓰지 않는다.
- * - 데이터: Realtime Database REST + 가벼운 GET 폴링(v24: 상시 SSE 제거).
+ * - 페이지는 **Firebase 이메일/비밀번호 로그인**을 거쳐야 열린다(auth.js).
+ *   로그인 토큰(idToken·refreshToken)은 localStorage에만 저장하고 만료 전에 자동 갱신하며,
+ *   모든 Realtime Database REST 요청에 `?auth=<idToken>`을 붙인다.
+ * - 데이터: Realtime Database REST + 가벼운 GET 폴링(v24: 상시 SSE 제거, v25: auth 연동).
  */
 
+import { createAuthClient } from './auth.js?v=25';
+
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v24';
+const APP_VERSION = 'v25';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
+const STORAGE_KEY_API = 'kellyStudio.firebaseApiKey';
+const STORAGE_KEY_LOGIN_EMAIL = 'kellyStudio.loginEmail';
 const STORAGE_KEY_CLAUDE = 'kellyStudio.claudeKey';
-const STORAGE_KEY_UNLOCKED = 'kellyStudio.unlockedHash';
 const STORAGE_KEY_SKIN = 'kellyStudio.skin';
-
-// 패스코드 잠금: SHA-256(LOCK_SALT + 입력값) == PASSCODE_HASH 이면 해제
-const LOCK_SALT = 'kelly-studio-lock-2026';
-const PASSCODE_HASH = '6430de492fbf7a18bf4c5945587f58e35c9d8286e99aef3de16df922943f5afe';
 
 const DB_ROOT = 'studio';
 const ARCHIVE_PATH = `${DB_ROOT}/messages_archive`;
@@ -225,6 +223,7 @@ function dayLabelOf(ts) {
 const state = {
   mode: 'demo', // 'demo' | 'locked' | 'connected'
   fbUrl: '',
+  apiKey: '',
   activeTab: 'chat',
   conn: 'demo',
   connMessage: '',
@@ -765,7 +764,7 @@ async function loadArchive() {
     archiveMessages = snapshotToMessages(raw);
     archiveState.loaded = true;
   } catch (err) {
-    if (err && err.kind === 'locked') { lockNow(); return; }
+    if (err && err.kind === 'locked') { showLockScreen(''); return; }
     archiveState.error = (err && err.message) || '지난 대화를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
     toast(archiveState.error);
   } finally {
@@ -1552,87 +1551,44 @@ function recomputeConn() {
   }
 }
 
-/* ---------- 패스코드 잠금 (SHA-256) ---------- */
+/* ---------- Firebase Auth (이메일/비밀번호 로그인) ---------- */
 
-function bytesToHex(bytes) {
-  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+// 로그인 토큰(idToken·refreshToken)은 이 브라우저의 localStorage에만 저장하고,
+// 만료 5분 전에 refresh_token으로 자동 갱신한다. 401 응답이 오면 한 번 갱신해 재시도한다.
+// 이메일·비밀번호 원문은 어디에도 저장하지 않는다(로그인 직후 입력칸을 비움).
+const authClient = createAuthClient({
+  getApiKey: () => state.apiKey,
+  storageGet,
+  storageSet,
+  storageRemove,
+});
+
+let sessionTimer = null;
+
+/** 만료가 가까우면 idToken을 갱신한다. 성공하면 true. */
+async function refreshAuth(force = false) {
+  return authClient.refresh(force);
 }
 
-/** crypto.subtle을 쓸 수 없는 환경(HTTP 로컬 테스트 등)용 순수 JS SHA-256 */
-function sha256HexFallback(text) {
-  const K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ];
-  const H = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ];
-  const bytes = new TextEncoder().encode(text);
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const data = new Uint8Array(paddedLen);
-  data.set(bytes);
-  data[bytes.length] = 0x80;
-  const view = new DataView(data.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000));
-  view.setUint32(paddedLen - 4, bitLen >>> 0);
-
-  const w = new Uint32Array(64);
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4);
-    for (let i = 16; i < 64; i += 1) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+/** 로그인 세션 유지: 1분마다 토큰 만료를 확인하고, 화면에 돌아올 때도 확인한다. */
+function startSessionTicker() {
+  if (sessionTimer) return;
+  sessionTimer = setInterval(async () => {
+    if (state.mode !== 'connected' || !authClient.hasSession() || authClient.tokenFresh()) return;
+    const ok = await refreshAuth(true);
+    if (!ok && authClient.lastRefreshFail === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
     }
-    let a = H[0]; let b = H[1]; let c = H[2]; let d = H[3];
-    let e = H[4]; let f = H[5]; let g = H[6]; let h = H[7];
-    for (let i = 0; i < 64; i += 1) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-      h = g; g = f; f = e; e = (d + temp1) >>> 0;
-      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+  }, 60 * 1000);
+
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    if (state.mode !== 'connected' || !authClient.hasSession() || authClient.tokenFresh()) return;
+    const ok = await refreshAuth(true);
+    if (!ok && authClient.lastRefreshFail === 'auth') {
+      endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
     }
-    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
-    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
-  }
-  return H.map((v) => v.toString(16).padStart(8, '0')).join('');
-}
-
-async function sha256Hex(text) {
-  try {
-    if (globalThis.crypto && crypto.subtle && typeof crypto.subtle.digest === 'function') {
-      const data = new TextEncoder().encode(text);
-      const digest = await crypto.subtle.digest('SHA-256', data);
-      return bytesToHex(new Uint8Array(digest));
-    }
-  } catch (_err) { /* fallback below */ }
-  return sha256HexFallback(text);
-}
-
-/** 입력한 패스코드가 PASSCODE_HASH와 같은지 비교한다(원문은 어디에도 저장하지 않음). */
-async function verifyPasscode(input) {
-  const value = String(input == null ? '' : input);
-  if (!value) return false;
-  const digest = await sha256Hex(`${LOCK_SALT}${value}`);
-  if (digest.length !== PASSCODE_HASH.length) return false;
-  let diff = 0;
-  for (let i = 0; i < digest.length; i += 1) diff |= digest.charCodeAt(i) ^ PASSCODE_HASH.charCodeAt(i);
-  return diff === 0;
-}
-
-function isUnlocked() {
-  return storageGet(STORAGE_KEY_UNLOCKED) === PASSCODE_HASH;
+  });
 }
 
 /* ---------- Realtime Database REST ---------- */
@@ -1641,7 +1597,7 @@ class DbError extends Error {
   constructor(kind, message) {
     super(message);
     this.name = 'DbError';
-    this.kind = kind; // 'locked' | 'permission' | 'network' | 'timeout' | 'other'
+    this.kind = kind; // 'locked' | 'auth' | 'permission' | 'network' | 'timeout' | 'other'
   }
 }
 
@@ -1654,15 +1610,17 @@ function dbUrl(path) {
   return `${dbBase()}${clean ? `${clean}.json` : '.json'}`;
 }
 
-// Firebase Auth 토큰 없이 공개 REST 요청을 보낸다(루시아 연동 때문에 /studio는 공개 규칙).
+// 로그인한 idToken을 `?auth=`로 붙여 REST 요청을 보낸다(v25).
 // 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
 // AbortController 타임아웃(읽기 12초, 쓰기/전송 10초) + Promise.race 하드 타임아웃 안전망을 둔다.
 // AbortController가 지연돼도 하드 타임아웃(쓰기 10.5초)에 반드시 finally가 실행돼
 // '전송 중...' 버튼이 풀리고 에러 토스트가 뜬다.
+// 401 응답이 오면 refresh_token으로 한 번 갱신해 같은 요청을 1회 재시도하고,
+// 갱신까지 거절되면(auth) 로그인 화면으로 돌아간다.
 // 쓰기(POST·PATCH·PUT·DELETE)가 네트워크 순단(network)으로 실패하면 짧게 1회 자동 재시도한 뒤,
 // 그래도 실패할 때만 오류 토스트가 뜬다. (타임아웃은 이미 서버에 닿았을 수 있어 중복 저장을 막으려 재시도하지 않는다.)
 async function dbFetch(path, options = {}) {
-  if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
+  if (state.mode === 'locked') throw new DbError('locked', '로그인을 먼저 해 주세요.');
   const method = options.method || 'GET';
   const isRead = method === 'GET';
   const maxAttempts = isRead || options.retry === false ? 1 : 2;
@@ -1681,7 +1639,13 @@ async function dbFetch(path, options = {}) {
 }
 
 async function dbFetchAttempt(path, options = {}) {
-  if (state.mode === 'locked') throw new DbError('locked', '잠금을 먼저 풀어 주세요.');
+  if (state.mode === 'locked') throw new DbError('locked', '로그인을 먼저 해 주세요.');
+  if (!authClient.idToken) throw new DbError('auth', '로그인이 필요해요.');
+  if (!authClient.tokenFresh()) {
+    // 만료가 가까운 토큰은 보내기 전에 미리 갱신한다.
+    await refreshAuth(false);
+    if (!authClient.idToken) throw new DbError('auth', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+  }
 
   const method = options.method || 'GET';
   const hasBody = options.body !== undefined;
@@ -1702,17 +1666,33 @@ async function dbFetchAttempt(path, options = {}) {
   const attempt = (async () => {
     let res;
     let text;
+    let authRetried = false;
+    const send = () => fetch(authClient.withAuth(dbUrl(path)), {
+      method,
+      headers: hasBody ? { 'Content-Type': 'application/json' } : {},
+      body: hasBody ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    });
     try {
-      res = await fetch(dbUrl(path), {
-        method,
-        headers: hasBody ? { 'Content-Type': 'application/json' } : {},
-        body: hasBody ? JSON.stringify(options.body) : undefined,
-        cache: 'no-store',
-        signal: controller ? controller.signal : undefined,
-      });
+      res = await send();
+
+      // 401: idToken이 만료·무효화됨 → refresh_token으로 한 번 갱신 후 같은 요청을 1회 재시도한다.
+      if (res.status === 401 && !authRetried) {
+        authRetried = true;
+        const refreshed = await refreshAuth(true);
+        if (refreshed && !timedOut) {
+          res = await send();
+        } else if (!refreshed && (authClient.lastRefreshFail === 'auth' || authClient.lastRefreshFail === 'config')) {
+          endSession('로그인이 만료됐어요. 다시 로그인해 주세요.');
+          throw new DbError('auth', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+        } else if (!refreshed) {
+          throw new DbError('network', '로그인 연장에 실패했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
+        }
+      }
 
       if (res.status === 401 || res.status === 403) {
-        throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 studio 경로 읽기·쓰기를 허용해 주세요.');
+        throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 로그인한 계정에 studio 경로 읽기·쓰기를 허용해 주세요.');
       }
 
       if (!res.ok) {
@@ -2102,25 +2082,58 @@ function updateClaudeKeyUi() {
   }
 }
 
+function updateApiKeyUi() {
+  const saved = !!state.apiKey;
+  const input = $('#fbKeyInput');
+  if (input) {
+    input.placeholder = saved ? '저장된 키가 있어요 · 바꾸려면 새 키 입력' : 'AIza... (로그인에 필요)';
+  }
+  const msg = $('#fbKeyMsg');
+  if (msg && !msg.classList.contains('is-error')) {
+    msg.textContent = saved
+      ? '이 브라우저(localStorage)에만 저장되어 있어요. 입력칸에는 다시 표시하지 않아요.'
+      : 'Firebase 콘솔 → 프로젝트 설정 → 일반 → 웹 API 키 값을 붙여넣어 주세요.';
+    msg.className = 'field-msg field-msg--muted';
+  }
+}
+
 function updateLockUi() {
-  const unlocked = state.mode !== 'locked';
+  const signedIn = !!authClient.idToken;
+  const locked = state.mode === 'locked';
 
   const lockBtn = $('#lockBtn');
-  if (lockBtn) lockBtn.hidden = !unlocked;
+  if (lockBtn) lockBtn.hidden = !signedIn;
   const lockNowBtn = $('#lockNowBtn');
-  if (lockNowBtn) lockNowBtn.disabled = !unlocked;
+  if (lockNowBtn) lockNowBtn.disabled = !signedIn;
 
   const badge = $('#lockBadge');
-  if (badge) setBadge(badge, unlocked ? '열림' : '잠김', unlocked ? 'ok' : 'warn');
+  if (badge) {
+    if (signedIn) setBadge(badge, '로그인됨', 'ok');
+    else if (locked) setBadge(badge, '잠김', 'warn');
+    else setBadge(badge, '로그아웃됨', '');
+  }
 
   const row = $('#lockStatusRow');
   const text = $('#lockStatus');
   if (row && text) {
-    row.className = `conn-status${unlocked ? ' is-ok' : ' is-wait'}`;
-    text.textContent = unlocked
-      ? '잠금이 풀려 있어요. 이 브라우저에서는 다시 열어도 잠금 화면을 건너뛰어요. 잠그려면 잠금 버튼을 눌러 주세요.'
-      : '잠겨 있어요. 패스코드를 입력하면 채팅과 할일이 열려요.';
+    let message = '';
+    let tone = '';
+    if (signedIn) {
+      message = '로그인되어 있어요. 이 브라우저에서 로그아웃하면 즉시 잠겨요.';
+      tone = ' is-ok';
+    } else if (locked) {
+      message = '잠겨 있어요. 이메일과 비밀번호로 로그인하면 채팅과 할일이 열려요.';
+      tone = ' is-wait';
+    } else if (state.fbUrl && state.apiKey) {
+      message = '로그인하면 스튜디오가 열려요.';
+      tone = ' is-wait';
+    } else {
+      message = 'Firebase DB 주소와 Web API Key를 저장하면 로그인 잠금이 켜져요.';
+    }
+    row.className = `conn-status${tone}`;
+    text.textContent = message;
   }
+  updateApiKeyUi();
 }
 
 function updateModeUi() {
@@ -2208,25 +2221,27 @@ function showLockScreen(message = '') {
 
   setLockedChrome(true);
 
-  const msg = $('#unlockMsg');
+  const msg = $('#loginMsg');
   if (msg) {
     msg.textContent = message;
     msg.className = message ? 'field-msg is-error' : 'field-msg';
   }
-  const input = $('#passcodeInput');
-  if (input) {
-    input.value = '';
-    input.type = 'password';
+  const emailInput = $('#loginEmail');
+  if (emailInput) {
+    // 마지막으로 로그인한 이메일은 이 브라우저의 localStorage에만 기억해 미리 채운다(코드에 하드코딩하지 않음).
+    emailInput.value = storageGet(STORAGE_KEY_LOGIN_EMAIL) || '';
   }
-  const toggle = $('#passcodeToggle');
+  const pwInput = $('#loginPassword');
+  if (pwInput) { pwInput.value = ''; pwInput.type = 'password'; }
+  const toggle = $('#loginPwToggle');
   if (toggle) {
     toggle.textContent = '보기';
     toggle.setAttribute('aria-pressed', 'false');
   }
-  const unlockBtn = $('#unlockBtn');
-  if (unlockBtn) {
-    unlockBtn.disabled = false;
-    unlockBtn.textContent = '열기';
+  const loginBtn = $('#loginBtn');
+  if (loginBtn) {
+    loginBtn.disabled = false;
+    loginBtn.textContent = '로그인';
   }
 
   const pill = $('#connPill');
@@ -2238,23 +2253,30 @@ function showLockScreen(message = '') {
   const fbBadge = $('#fbBadge');
   if (fbBadge) setBadge(fbBadge, '잠김', 'warn');
   const fbStatus = $('#fbStatus');
-  if (fbStatus) fbStatus.textContent = '패스코드를 입력해 잠금을 풀면 Firebase에 연결돼요.';
+  if (fbStatus) fbStatus.textContent = '로그인하면 Firebase에 연결돼요.';
   const fbRow = $('#fbStatusRow');
   if (fbRow) fbRow.className = 'conn-status is-wait';
 
   updateModeUi();
   renderAll();
 
-  if (input) {
-    requestAnimationFrame(() => { if (state.mode === 'locked') input.focus(); });
-  }
+  requestAnimationFrame(() => {
+    if (state.mode !== 'locked') return;
+    if (emailInput && !emailInput.value) emailInput.focus();
+    else if (pwInput) pwInput.focus();
+  });
 }
 
-/** 잠금을 푼 뒤 스튜디오를 연다. DB 주소가 있으면 실시간 연결, 없으면 데모 모드. */
-function enterStudio() {
-  if (state.fbUrl) {
-    state.mode = 'connected';
-    setLockedChrome(false);
+/** 로그인한 세션으로 스튜디오를 연다. DB 주소와 Web API Key가 모두 있을 때만 연결한다. */
+function beginSession() {
+  if (!state.fbUrl || !state.apiKey) {
+    enterStudio();
+    return;
+  }
+  const wasLocked = state.mode === 'locked';
+  state.mode = 'connected';
+  setLockedChrome(false);
+  if (wasLocked) {
     messages = [];
     claudeLogs = [];
     todos = [];
@@ -2262,13 +2284,35 @@ function enterStudio() {
     igCalendar = [];
     loaded = { messages: false, todos: false, members: false, ig: false, claude: false };
     resetArchiveState();
-    if (state.activeTab === 'locked') state.activeTab = 'chat';
-    updateModeUi();
-    renderAll();
-    connectRealtime();
-  } else {
-    enterDemoMode();
   }
+  if (state.activeTab === 'locked') state.activeTab = 'chat';
+  updateModeUi();
+  renderAll();
+  connectRealtime();
+  startSessionTicker();
+}
+
+/** 로그아웃: localStorage의 로그인 토큰을 지우고 즉시 로그인 화면으로 돌아간다. */
+function endSession(message) {
+  authClient.clear();
+  showLockScreen(message);
+}
+
+/** 설정 상태에 맞는 화면을 연다: DB URL+Web API Key가 있으면 로그인 확인 후 연결, 없으면 데모/설정 모드. */
+function enterStudio() {
+  if (state.fbUrl && state.apiKey) {
+    if (!authClient.hasSession()) {
+      showLockScreen('');
+      return;
+    }
+    beginSession();
+    return;
+  }
+  if (state.fbUrl || state.apiKey) {
+    enterSetupMode(state.apiKey ? 'db' : 'key');
+    return;
+  }
+  enterDemoMode();
 }
 
 function enterDemoMode() {
@@ -2291,12 +2335,27 @@ function enterDemoMode() {
   applyConn('demo');
 }
 
-/** 헤더·설정의 잠금 버튼: 저장된 잠금 해제 표시를 지우고 즉시 잠금 화면으로 돌아간다. */
-function lockNow() {
-  if (state.mode === 'locked') return;
-  storageRemove(STORAGE_KEY_UNLOCKED);
-  showLockScreen('');
-  toast('스튜디오를 잠갔어요. 다시 열려면 패스코드를 입력해 주세요.');
+/** 설정이 일부만 저장됐을 때: 데모 모드로 열고 연동 설정 탭에서 안내한다. */
+function enterSetupMode(missing) {
+  enterDemoMode();
+  const target = missing === 'key' ? $('#fbKeyMsg') : $('#fbUrlMsg');
+  if (target) {
+    target.textContent = missing === 'key'
+      ? 'Firebase Web API Key를 함께 저장하면 로그인 잠금이 켜져요.'
+      : 'Firebase DB 주소를 함께 저장하면 로그인 잠금이 켜져요.';
+    target.className = 'field-msg is-error';
+  }
+  setActiveTab('settings');
+  toast('Firebase 설정이 일부만 저장되어 있어요. DB 주소와 Web API Key를 함께 저장해 주세요.');
+}
+
+/** 헤더·설정의 로그아웃 버튼: 저장된 로그인 토큰을 지우고 즉시 로그인 화면으로 돌아간다. */
+function doLogout() {
+  if (!authClient.hasSession()) return;
+  if (!confirm('로그아웃하면 이 브라우저에서 채팅과 할일이 잠겨요. 계속할까요?')) return;
+  authClient.clear();
+  showLockScreen('로그아웃했어요. 다시 보려면 로그인해 주세요.');
+  toast('로그아웃했어요. 스튜디오를 잠갔습니다.');
 }
 
 /* ---------- 입력 검증 ---------- */
@@ -2319,6 +2378,16 @@ function normalizeDbUrl(input) {
     return { ok: false, error: 'Firebase Realtime Database 주소(*.firebaseio.com 또는 *.firebasedatabase.app)를 입력해 주세요.' };
   }
   return { ok: true, url: `${url.origin}/` };
+}
+
+function normalizeApiKey(input) {
+  const value = String(input || '').trim();
+  if (!value) return { ok: false, error: 'Firebase Web API Key를 입력해 주세요.' };
+  if (/\s/.test(value)) return { ok: false, error: 'Web API Key에는 공백이 들어가면 안 돼요.' };
+  if (value.length < 20 || value.length > 200 || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    return { ok: false, error: 'Web API Key 형식이 올바르지 않아요. Firebase 콘솔 → 프로젝트 설정 → 일반 → 웹 API 키 값을 확인해 주세요.' };
+  }
+  return { ok: true, value };
 }
 
 /* ---------- 탭 ---------- */
@@ -4224,7 +4293,11 @@ function shiftIgMonth(delta) {
 
 function handleWriteError(err, fallbackMessage) {
   if (err && err.kind === 'locked') {
-    lockNow();
+    showLockScreen('');
+    return false;
+  }
+  if (err && err.kind === 'auth') {
+    toast((err && err.message) || '로그인이 필요해요.');
     return false;
   }
   if (err && err.kind === 'permission') {
@@ -4331,15 +4404,17 @@ function bindEvents() {
 
   window.addEventListener('hashchange', () => setActiveTab(initialTabFromHash(), { updateHash: false }));
 
-  // 패스코드 잠금 해제 폼
-  const unlockForm = $('#unlockForm');
-  if (unlockForm) {
-    unlockForm.addEventListener('submit', async (event) => {
+  // 로그인(이메일/비밀번호) 폼 — Firebase Auth REST로 로그인하고 토큰은 이 브라우저 localStorage에만 저장한다.
+  const loginForm = $('#loginForm');
+  if (loginForm) {
+    loginForm.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const input = $('#passcodeInput');
-      const msg = $('#unlockMsg');
-      const btn = $('#unlockBtn');
-      const value = input ? input.value.trim() : '';
+      const emailInput = $('#loginEmail');
+      const pwInput = $('#loginPassword');
+      const msg = $('#loginMsg');
+      const btn = $('#loginBtn');
+      const email = emailInput ? emailInput.value.trim() : '';
+      const password = pwInput ? pwInput.value : '';
 
       const fail = (text) => {
         if (msg) {
@@ -4348,48 +4423,65 @@ function bindEvents() {
         }
       };
 
-      if (!value) { fail('패스코드를 입력해 주세요.'); if (input) input.focus(); return; }
+      if (!email) { fail('이메일을 입력해 주세요.'); if (emailInput) emailInput.focus(); return; }
+      if (!password) { fail('비밀번호를 입력해 주세요.'); if (pwInput) pwInput.focus(); return; }
+      if (!state.apiKey) { fail('Firebase Web API Key가 저장되어 있지 않아요. 아래 "이 브라우저의 연결 설정 지우기"로 초기화한 뒤 연동 설정에서 DB 주소와 Web API Key를 다시 넣어 주세요.'); return; }
 
       if (msg) { msg.textContent = ''; msg.className = 'field-msg'; }
-      if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+      if (btn) { btn.disabled = true; btn.textContent = '로그인 중…'; }
 
       try {
-        const ok = await verifyPasscode(value);
-        if (!ok) {
-          fail('패스코드가 올바르지 않아요.');
-          if (input) { input.value = ''; input.focus(); }
-          return;
-        }
-        if (!storageSet(STORAGE_KEY_UNLOCKED, PASSCODE_HASH)) {
-          toast('브라우저 저장소를 쓸 수 없어 이번 방문에만 열려요.');
-        }
-        if (input) input.value = '';
-        enterStudio();
-        toast('잠금을 풀었어요. 스튜디오를 열었습니다.');
-      } catch (_err) {
-        fail('패스코드를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
-        if (input) input.focus();
+        await authClient.signIn(email, password);
+        // 이메일은 다음 로그인 편의를 위해 이 브라우저 localStorage에만 기억한다(비밀번호는 저장하지 않음).
+        storageSet(STORAGE_KEY_LOGIN_EMAIL, email);
+        if (pwInput) { pwInput.value = ''; pwInput.type = 'password'; }
+        const toggle = $('#loginPwToggle');
+        if (toggle) { toggle.textContent = '보기'; toggle.setAttribute('aria-pressed', 'false'); }
+        beginSession();
+        toast('로그인했어요. 스튜디오를 열었습니다.');
+      } catch (err) {
+        fail((err && err.message) || '로그인하지 못했어요. 이메일과 비밀번호를 확인해 주세요.');
+        if (pwInput) { pwInput.value = ''; pwInput.focus(); }
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '열기'; }
+        if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
       }
     });
   }
 
-  const passcodeToggle = $('#passcodeToggle');
-  if (passcodeToggle) {
-    passcodeToggle.addEventListener('click', () => {
-      const input = $('#passcodeInput');
+  const loginPwToggle = $('#loginPwToggle');
+  if (loginPwToggle) {
+    loginPwToggle.addEventListener('click', () => {
+      const input = $('#loginPassword');
       if (!input) return;
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
-      passcodeToggle.textContent = show ? '숨기기' : '보기';
-      passcodeToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+      loginPwToggle.textContent = show ? '숨기기' : '보기';
+      loginPwToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+  }
+
+  const lockResetBtn = $('#lockResetBtn');
+  if (lockResetBtn) {
+    lockResetBtn.addEventListener('click', () => {
+      if (!confirm('이 브라우저에 저장된 Firebase 설정(주소·Web API Key)과 로그인 정보를 지우고 데모 모드로 돌아갈까요?')) return;
+      storageRemove(STORAGE_KEY_DB);
+      storageRemove(STORAGE_KEY_API);
+      authClient.clear();
+      state.fbUrl = '';
+      state.apiKey = '';
+      const urlInput = $('#fbUrlInput');
+      if (urlInput) urlInput.value = '';
+      const keyInput = $('#fbKeyInput');
+      if (keyInput) keyInput.value = '';
+      updateModeUi();
+      enterDemoMode();
+      toast('저장된 연결 설정과 로그인 정보를 지웠어요. 데모 모드로 돌아갑니다.');
     });
   }
 
   for (const id of ['lockBtn', 'lockNowBtn']) {
     const btn = document.getElementById(id);
-    if (btn) btn.addEventListener('click', lockNow);
+    if (btn) btn.addEventListener('click', doLogout);
   }
 
   // 채팅 전송
@@ -4620,13 +4712,15 @@ function bindEvents() {
     });
   }
 
-  // Firebase 설정 저장 (DB 주소만)
+  // Firebase 설정 저장 (DB 주소 + Web API Key)
   const fbForm = $('#fbForm');
   if (fbForm) {
     fbForm.addEventListener('submit', (event) => {
       event.preventDefault();
       const urlInput = $('#fbUrlInput');
       const urlMsg = $('#fbUrlMsg');
+      const keyInput = $('#fbKeyInput');
+      const keyMsg = $('#fbKeyMsg');
 
       const urlResult = normalizeDbUrl(urlInput.value);
       if (!urlResult.ok) {
@@ -4636,21 +4730,71 @@ function bindEvents() {
       }
       if (urlMsg) { urlMsg.textContent = ''; urlMsg.className = 'field-msg'; }
 
-      const changed = urlResult.url !== state.fbUrl;
+      const rawKey = keyInput ? keyInput.value.trim() : '';
+      const keyResult = rawKey ? normalizeApiKey(rawKey) : { ok: true, value: state.apiKey };
+      if (!keyResult.ok) {
+        if (keyMsg) { keyMsg.textContent = keyResult.error; keyMsg.className = 'field-msg is-error'; }
+        if (keyInput) keyInput.focus();
+        return;
+      }
+      if (keyMsg) { keyMsg.textContent = ''; keyMsg.className = 'field-msg'; }
+
+      const changed = urlResult.url !== state.fbUrl || keyResult.value !== state.apiKey;
 
       if (!storageSet(STORAGE_KEY_DB, urlResult.url)) {
         toast('브라우저 저장소를 쓸 수 없어 이번 방문에만 연결할게요.');
       }
+      if (keyResult.value && !storageSet(STORAGE_KEY_API, keyResult.value)) {
+        toast('브라우저 저장소를 쓸 수 없어 이번 방문에만 로그인 설정을 쓸게요.');
+      }
       state.fbUrl = urlResult.url;
+      state.apiKey = keyResult.value;
       urlInput.value = state.fbUrl;
+      if (keyInput) {
+        keyInput.value = '';
+        keyInput.type = 'password';
+        const toggle = $('#fbKeyToggle');
+        if (toggle) { toggle.textContent = '보기'; toggle.setAttribute('aria-pressed', 'false'); }
+      }
+      updateApiKeyUi();
 
-      if (state.mode === 'locked') return;
-      if (state.mode === 'connected') {
+      const complete = !!(state.fbUrl && state.apiKey);
+      if (!complete) {
+        if (state.mode !== 'locked') enterSetupMode(state.apiKey ? 'db' : 'key');
+        return;
+      }
+      if (state.mode === 'locked') return; // 로그인 화면에서 저장한 경우에는 로그인만 기다린다
+      if (state.mode === 'connected' && authClient.idToken) {
         connectRealtime();
-        toast(changed ? 'Firebase 주소를 저장하고 연결을 새로 맺었어요.' : '설정을 다시 저장하고 연결을 새로 맺었어요.');
+        toast(changed ? 'Firebase 설정을 저장하고 연결을 새로 맺었어요.' : '설정을 다시 저장하고 연결을 새로 맺었어요.');
+      } else if (authClient.hasSession()) {
+        beginSession();
+        toast('Firebase 설정을 저장했어요. 실시간으로 연결합니다.');
       } else {
-        enterStudio();
-        toast('Firebase 주소를 저장했어요. 실시간으로 연결합니다.');
+        showLockScreen('');
+      }
+    });
+  }
+
+  const fbKeyToggle = $('#fbKeyToggle');
+  if (fbKeyToggle) {
+    fbKeyToggle.addEventListener('click', () => {
+      const input = $('#fbKeyInput');
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      fbKeyToggle.textContent = show ? '숨기기' : '보기';
+      fbKeyToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+  }
+
+  const fbKeyInput = $('#fbKeyInput');
+  if (fbKeyInput) {
+    fbKeyInput.addEventListener('input', () => {
+      const msg = $('#fbKeyMsg');
+      if (msg && msg.classList.contains('is-error')) {
+        msg.textContent = '';
+        msg.className = 'field-msg field-msg--muted';
       }
     });
   }
@@ -4669,11 +4813,17 @@ function bindEvents() {
   const fbDisconnectBtn = $('#fbDisconnectBtn');
   if (fbDisconnectBtn) {
     fbDisconnectBtn.addEventListener('click', () => {
-      if (!confirm('저장된 Firebase 주소를 지우고 데모 모드로 돌아갈까요?')) return;
+      if (!confirm('저장된 Firebase 주소와 Web API Key를 지우고 데모 모드로 돌아갈까요?')) return;
       storageRemove(STORAGE_KEY_DB);
+      storageRemove(STORAGE_KEY_API);
+      authClient.clear();
       state.fbUrl = '';
+      state.apiKey = '';
       const urlInput = $('#fbUrlInput');
       if (urlInput) urlInput.value = '';
+      const keyInput = $('#fbKeyInput');
+      if (keyInput) keyInput.value = '';
+      updateApiKeyUi();
       enterDemoMode();
       toast('연결을 해제했어요. 데모 모드로 돌아갑니다.');
     });
@@ -4895,7 +5045,7 @@ function canWriteNow() {
 
 function canWrite() {
   if (state.mode === 'locked') {
-    toast('잠금을 풀어야 채팅과 할일을 쓸 수 있어요.');
+    toast('로그인해야 채팅과 할일을 쓸 수 있어요.');
     return false;
   }
   if (state.mode !== 'connected') {
@@ -4930,10 +5080,10 @@ async function copyText(text) {
 
 /* ---------- 시작 ---------- */
 
-// `?db=...` 쿼리로 Firebase DB 주소를 전달받으면 localStorage에 저장하고 주소창에서 쿼리를 지운다.
-// (예전 `?db=...&key=...` 링크도 호환: db만 저장하고 key는 무시한다.)
+// `?db=...&key=...` 쿼리로 Firebase 설정(DB 주소·Web API Key)을 전달받으면 localStorage에 저장하고
+// 주소창에서 쿼리를 지운다. (공개 저장소 코드에는 DB 주소·API 키를 쓰지 않는다.)
 function takeConfigFromQuery() {
-  const out = { db: '', dbError: '' };
+  const out = { db: '', key: '', dbError: '', keyError: '' };
   let params;
   try {
     params = new URLSearchParams(location.search);
@@ -4943,6 +5093,7 @@ function takeConfigFromQuery() {
   if (!params.has('db') && !params.has('key')) return out;
 
   const rawDb = params.get('db') || '';
+  const rawKey = params.get('key') || '';
   params.delete('db');
   params.delete('key');
   const query = params.toString();
@@ -4953,6 +5104,11 @@ function takeConfigFromQuery() {
     const checked = normalizeDbUrl(rawDb);
     if (checked.ok) out.db = checked.url;
     else out.dbError = checked.error;
+  }
+  if (rawKey) {
+    const checked = normalizeApiKey(rawKey);
+    if (checked.ok) out.key = checked.value;
+    else out.keyError = checked.error;
   }
   return out;
 }
@@ -4976,18 +5132,28 @@ async function init() {
 
   const fromQuery = takeConfigFromQuery();
   let storedUrl = storageGet(STORAGE_KEY_DB) || '';
+  let storedKey = storageGet(STORAGE_KEY_API) || '';
 
   if (fromQuery.db) {
     storedUrl = fromQuery.db;
     storageSet(STORAGE_KEY_DB, fromQuery.db);
+  }
+  if (fromQuery.key) {
+    storedKey = fromQuery.key;
+    storageSet(STORAGE_KEY_API, fromQuery.key);
   }
 
   const checkedUrl = storedUrl ? normalizeDbUrl(storedUrl) : { ok: false, error: '' };
   if (checkedUrl.ok) state.fbUrl = checkedUrl.url;
   else if (storedUrl) storageRemove(STORAGE_KEY_DB);
 
+  const checkedKey = storedKey ? normalizeApiKey(storedKey) : { ok: false, error: '' };
+  if (checkedKey.ok) state.apiKey = checkedKey.value;
+  else if (storedKey) storageRemove(STORAGE_KEY_API);
+
   const urlInput = $('#fbUrlInput');
   if (urlInput) urlInput.value = state.fbUrl;
+  updateApiKeyUi();
 
   setActiveTab(initialTabFromHash(), { updateHash: false });
 
@@ -4996,14 +5162,38 @@ async function init() {
     msg.textContent = fromQuery.dbError;
     msg.className = 'field-msg is-error';
   }
+  if (fromQuery.keyError && $('#fbKeyMsg')) {
+    const msg = $('#fbKeyMsg');
+    msg.textContent = fromQuery.keyError;
+    msg.className = 'field-msg is-error';
+  }
 
   updateClaudeKeyUi();
 
-  // 데모 모드든 Firebase 연결 모드든 항상 패스코드 잠금을 먼저 거친다.
-  if (isUnlocked()) {
-    enterStudio();
+  // 저장된 로그인 세션(localStorage)을 먼저 읽는다. 없으면 로그인 화면, 만료됐으면 refresh_token으로 갱신한다.
+  authClient.load();
+
+  if (state.fbUrl && state.apiKey) {
+    if (!authClient.hasSession()) {
+      showLockScreen('');
+    } else if (authClient.tokenFresh()) {
+      beginSession();
+    } else {
+      const ok = await refreshAuth(true);
+      if (ok) {
+        beginSession();
+      } else if (authClient.lastRefreshFail === 'auth' || authClient.lastRefreshFail === 'config') {
+        authClient.clear();
+        showLockScreen('로그인이 만료됐어요. 다시 로그인해 주세요.');
+      } else {
+        // 네트워크 문제라면 일단 열고, 요청이 되면 그때 다시 연결한다(401이면 갱신 또는 로그인 화면).
+        beginSession();
+      }
+    }
+  } else if (state.fbUrl || state.apiKey) {
+    enterSetupMode(state.apiKey ? 'db' : 'key');
   } else {
-    showLockScreen('');
+    enterDemoMode();
   }
 
   registerServiceWorker();
