@@ -3,7 +3,7 @@
 Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시아(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
 
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
-- **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(핵심 데이터 5초 · 할일/멤버 15초, 백그라운드에서는 일시정지) (v24) + 모든 요청에 로그인 사용자의 `?auth=<idToken>` 부착·401 시 자동 갱신·1회 재시도 (v25)
+- **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(활성 탭 핵심 데이터 5초 · 나머지 30초, 백그라운드에서는 일시정지) (v24) + 모든 요청에 로그인 사용자의 `?auth=<idToken>` 부착·401 시 자동 갱신·1회 재시도 (v25) + **ETag 조건부 GET(`X-Firebase-ETag: true` + `If-None-Match`)으로 변경이 없으면 HTTP 304(0바이트)·재렌더링 생략**, 못 쓰는 환경은 `?shallow=true` 키 목록 서명 비교 + 30초 전체 조회 폴백 (v26)
 - **잠금**: **Firebase 이메일/비밀번호 로그인** 잠금 화면 (`auth.js` — Firebase Authentication REST, 토큰은 `localStorage`에만 보관·만료 전 자동 갱신)
 - **배경 스킨 4종**: 라벤더 미스트(기본) · 피치 블라썸 · 모닝 세이지 · 미드나잇 — 상단 칩으로 원터치 전환, `localStorage`에 기억(잠금 화면에도 적용)
 - **설치**: 모바일·PC 브라우저에서 홈 화면에 추가(PWA) 지원
@@ -28,6 +28,7 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 >
 > **v24**: 모바일 크롬 `전송 중...` 멈춤의 근본 원인인 **상시 `EventSource` SSE 연결 3개(`messages` · `ig_calendar` · `claude_logs`)를 모두 제거**하고, 동시 연결을 점유하지 않는 가벼운 **REST `GET` 폴링**으로 전환했습니다. 평상시 연결 점유 0개라 `보내기`(`POST`)를 누르면 대기열 없이 즉시 전송됩니다. 화면이 보이는 동안 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)는 **5초**, 목록(`todos` · `members`)은 **15초** 주기로 순서대로(동시 1개) 폴링하고, `hidden` 상태에서는 폴링 타이머를 완전히 멈춥니다. `visible` · `focus` · `online` 복귀 시 즉시 1회 최신화하고, 메시지 전송·할일/일정 쓰기 성공 직후에는 해당 목록을 바로 재조회합니다. 읽기 타임아웃 **12초**, 쓰기 타임아웃 **10초** + `Promise.race` 하드 타임아웃(+0.5초)으로 `전송 중...`이 반드시 풀리며, 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 재시도합니다.
 > **v25**: 잠금을 패스코드 화면 잠금에서 **Firebase 이메일/비밀번호 로그인**으로 전환했습니다. `auth.js`가 Identity Toolkit REST(`accounts:signInWithPassword`)로 로그인하고 `refresh_token`으로 만료 5분 전에 자동 갱신하며, Realtime Database REST·폴링 요청마다 `?auth=<idToken>`을 붙입니다. `401` 응답이 오면 토큰을 한 번 갱신해 같은 요청을 1회 재시도하고, 갱신까지 거절되면 로그인 화면으로 돌아갑니다. 이메일은 코드에 넣지 않고(마지막 로그인 이메일만 이 브라우저 `localStorage`에 기억), 비밀번호는 저장하지 않습니다.
+> **v26**: 폴링을 **고속·경량**으로 바꿨습니다. 폴링 GET에 Firebase **ETag 조건부 요청**(`X-Firebase-ETag: true` + `If-None-Match: <직전 ETag>`)을 붙여, 데이터가 그대로면 **HTTP 304(본문 0바이트)**로 끝나고 `item.apply()`(전체 재렌더링)를 건너뜁니다. 새 키 추가뿐 아니라 기존 항목 수정까지 ETag가 바뀌는 즉시(다음 5초 폴링) 200 본문으로 받아 반영합니다. ETag 응답 헤더를 읽지 못하거나 요청이 거절되는 환경이면 자동으로 **`?shallow=true` 키 목록 서명 비교**(추가·삭제를 60~84배 적은 바이트로 감지) + **30초마다 1회 전체 조회**(기존 항목 내용 수정 반영)로 폴백하고, 키 목록·JSON 서명이 직전과 같으면 `item.apply()`를 건너뜁니다. 폴링 주기는 **지금 보고 있는 탭의 핵심 데이터만 5초**(`CORE_POLL_INTERVAL_MS`), 다른 탭·목록 데이터는 **30초**(`IDLE_POLL_INTERVAL_MS`)마다 확인하며, 탭 전환(`refreshActiveTabNow`)·메시지 전송·수정 직후(`refreshNow`)·앱 복귀(`refreshAllNow`) 때는 ETag 조건 없이 **강제 전체 조회**(`forceFull: true`)로 최신 상태를 바로 반영합니다. 로그인·토큰 자동 갱신(`auth.js`), `dbFetch` 401 1회 갱신 재시도, 순차 REST 폴링(SSE 0개), DB 규칙은 v25 그대로 유지합니다.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
@@ -66,7 +67,7 @@ Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·�
 }
 ```
 
-> 로그인한 사용자(`auth != null`)에게만 `studio` 경로를 연다는 최종 목표 규칙입니다. 이 앱(v25)과 로컬 스크립트·Apps Script가 모두 `?auth=<idToken>`을 붙이도록 준비가 끝나면 이 규칙으로 한 번에 잠급니다.
+> 로그인한 사용자(`auth != null`)에게만 `studio` 경로를 연다는 최종 목표 규칙입니다. 이 앱(v26)과 로컬 스크립트·Apps Script가 모두 `?auth=<idToken>`을 붙이도록 준비가 끝나면 이 규칙으로 한 번에 잠급니다.
 
 ### 2. 페이지에서 연결
 
@@ -98,11 +99,11 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 채팅 메시지 | `/studio/messages/{pushId}` | `sender` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `text` (string, 최대 500), `ts` (number, ms) | 채팅방 보내기 |
 | 지난 대화 보관함 | `/studio/messages_archive/{pushId}` | `/studio/messages`와 같은 필드(`sender`, `text`, `ts`) | 앱에서는 읽기 전용(📦 지난 대화 보기 클릭 시 REST 1회 조회). 하루 정리 스케줄이 60건 초과분을 옮겨 둡니다 |
 | 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
-| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(15초 폴링) |
+| 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(30초 폴링, 연동 설정 탭에서는 5초) |
 | 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
 | 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
-| 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(5초 폴링) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
+| 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(클로드 탭 활성 시 5초, 다른 탭에서는 30초 폴링) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
 
 ```
 studio/
@@ -136,7 +137,8 @@ studio/
 - `category`는 선택 필드입니다. 없으면 카드 배지가 제목의 `[EYE-001]`·`[IG-001]`·`스튜디오`/`오피스` 표시로 자동 추론되고, 그 밖에는 `life`(일상 · 기타)로 표시됩니다. 알 수 없는 값도 같은 방식으로 추론합니다.
 - **지난 대화 보관함**: `/studio/messages`가 60건을 넘으면 매일 새벽 정리 스케줄이 오래된 것부터 옮겨 `/studio/messages_archive`에 최신 50건만 남깁니다(삭제하지 않고 이동). 앱은 `/studio/messages`만 5초 폴링으로 읽고, 보관함은 `📦 지난 대화 보기`를 눌렀을 때 `dbFetch`로 한 번만 읽습니다. 보관함이 수백~수천 건으로 늘어도 가볍도록(2026-12-18 v18) 처음에는 **최신 50건만 `[날짜·시각 · 보낸이 · 한 줄 제목(본문 첫 줄 요약)]` 목록**으로 그리고, 그 위 `📜 이전 대화 50건 더 보기 (남은 N건)` 버튼으로 50건씩 추가합니다. 목록에서 제목을 누르면 그 항목만 아코디언처럼 펼쳐져 전체 본문(링크 포함)이 보이고, `전체 펼치기/접기` 토글은 현재 그려진 항목에만 적용됩니다.
 - **요청 타임아웃**: 모든 REST 요청에 `AbortController` 타임아웃(읽기 12초, 쓰기·전송 10초)과 `Promise.race` 하드 타임아웃(읽기 12.5초, 쓰기 10.5초)이 걸려 있어 모바일 네트워크가 멈춰도 `전송 중...`에 갇히지 않습니다(실패 시 토스트 안내 + 입력 내용 유지). 대화·할일을 불러오지 못한 카드에는 `🔄 다시 연결` 버튼이 뜨고, 화면으로 돌아오거나(`visibilitychange` visible · `focus`) 네트워크가 복구될 때(`online`)는 오류 배너를 띄우기 전에 조용히 재조회(REST)를 한두 번 시도하고, 정상 응답이 오면 배너와 팀원 카드 `연결 오류`를 즉시 해제합니다. 쓰기(`POST`/`PATCH` 등)가 네트워크 순단으로 실패하면 0.7초 뒤 1회 자동 재시도합니다.
-- **연결 수 절약(v24)**: 모바일 크롬의 동일 호스트 HTTP/1.1 동시 연결 제한(6개)을 피하려고 상시 SSE(`EventSource`) 연결을 **모두 제거**해 평상시 연결 점유를 0개로 둡니다. 화면이 보이는 동안(`visible`)만 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)를 5초, `todos` · `members`를 15초 주기로 **순서대로(동시 1개)** `GET` 폴링하고, `hidden`이 되면 타이머를 완전히 멈춥니다. 화면 복귀(`visible` · `focus` · `online`) 시 즉시 1회, 탭 전환 시 그 탭의 데이터를 즉시, 메시지 전송·할일·일정 쓰기 성공 직후에는 해당 목록을 즉시 재조회합니다. 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 다시 시도합니다.
+- **연결 수 절약(v24)**: 모바일 크롬의 동일 호스트 HTTP/1.1 동시 연결 제한(6개)을 피하려고 상시 SSE(`EventSource`) 연결을 **모두 제거**해 평상시 연결 점유를 0개로 둡니다. 화면이 보이는 동안(`visible`)에만 **순서대로(동시 1개)** `GET` 폴링하고, `hidden`이 되면 타이머를 완전히 멈춥니다.
+- **고속 경량 폴링(v26)**: 폴링 간격은 지금 보고 있는 탭의 핵심 데이터(`chat` → `messages`, `todo` → `todos`, `insta` → `ig_calendar`, `claude` → `claude_logs`, `settings` → `members`)만 **5초**, 그 밖의 데이터는 **30초**입니다. 모든 폴링 GET은 ETag 조건부 요청이라 변경이 없으면 304(0바이트)로 끝나고 화면을 다시 그리지 않으며, ETag를 쓸 수 없는 환경에서는 `?shallow=true` 키 목록 서명 비교 + 30초 전체 조회로 폴백합니다. 화면 복귀(`visible` · `focus` · `online`) 시 모든 목록을, 탭 전환 시 그 탭의 핵심 데이터(+`members`)를, 메시지 전송·할일·일정 쓰기 성공 직후에는 해당 목록을 ETag 조건 없이 **강제 전체 조회**해 바로 반영합니다. 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 다시 시도합니다.
 
 ### 📅 인스타 달력 데이터 구조와 팀 협업 규칙
 
@@ -225,5 +227,5 @@ python3 -m http.server 8000
 
 - 순수 HTML / CSS / JavaScript (프레임워크·빌드 도구·외부 SDK 없음)
 - Firebase Authentication — Identity Toolkit REST(`accounts:signInWithPassword`) + Secure Token REST(`refresh_token` 갱신), 외부 SDK 없음
-- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + `?auth=<idToken>` + 화면 활성 시에만 가벼운 `GET` 폴링(상시 SSE 없음)
+- Firebase Realtime Database — REST(`GET`/`POST`/`PATCH`/`DELETE`) + `?auth=<idToken>` + 화면 활성 시에만 가벼운 ETag 조건부 `GET` 폴링(상시 SSE 없음, 변경 없으면 304)
 - Pretendard 웹폰트 (jsDelivr CDN) — 실패 시 시스템 한글 폰트로 대체

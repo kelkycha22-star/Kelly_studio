@@ -1,4 +1,4 @@
-/* Kelly 스튜디오 — app.js (v25)
+/* Kelly 스튜디오 — app.js (v26)
  *
  * - 정적 페이지(GitHub Pages) 하나로 동작한다. 빌드·외부 SDK 없음.
  * - Firebase Realtime Database 주소·Web API Key·Claude API 키는
@@ -6,13 +6,14 @@
  * - 페이지는 **Firebase 이메일/비밀번호 로그인**을 거쳐야 열린다(auth.js).
  *   로그인 토큰(idToken·refreshToken)은 localStorage에만 저장하고 만료 전에 자동 갱신하며,
  *   모든 Realtime Database REST 요청에 `?auth=<idToken>`을 붙인다.
- * - 데이터: Realtime Database REST + 가벼운 GET 폴링(v24: 상시 SSE 제거, v25: auth 연동).
+ * - 데이터: Realtime Database REST + 가벼운 GET 폴링
+ *   (v24: 상시 SSE 제거, v25: auth 연동, v26: ETag 조건부 GET 304 스킵 + shallow 폴백 + 활성 탭 우선 5초/30초 폴링).
  */
 
-import { createAuthClient } from './auth.js?v=25';
+import { createAuthClient } from './auth.js?v=26';
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v25';
+const APP_VERSION = 'v26';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_API = 'kellyStudio.firebaseApiKey';
@@ -29,8 +30,9 @@ const HARD_TIMEOUT_GRACE_MS = 500; // AbortController가 지연돼도 finally가
 const WRITE_RETRY_DELAY_MS = 700;  // 쓰기 네트워크 순단 시 1회 자동 재시도 전 대기
 const RESUME_RETRY_DELAY_MS = 1500; // 화면 복귀·네트워크 복구 뒤 조용한 재시도 간격
 const RECONNECT_DELAY_MS = 8000;   // 계속 실패할 때 다음 자동 재연결 간격
-const CORE_POLL_INTERVAL_MS = 5000;  // 핵심 데이터(messages·claude_logs·ig_calendar) REST 폴링 주기
-const LIST_POLL_INTERVAL_MS = 15000; // 가벼운 목록(todos·members) REST 폴링 주기
+const CORE_POLL_INTERVAL_MS = 5000;  // 활성 탭 핵심 데이터 확인 주기(v26: ETag 조건부 GET)
+const IDLE_POLL_INTERVAL_MS = 30000; // 그 밖의 데이터(다른 탭·목록) 확인 주기 — 30초마다 1회
+const SHALLOW_FULL_REFRESH_MS = 30000; // ETag를 못 쓸 때(shallow 폴백): 기존 항목 내용 수정을 반영하는 전체 재조회 주기
 
 
 /* ---------- 사람들 ---------- */
@@ -1610,6 +1612,17 @@ function dbUrl(path) {
   return `${dbBase()}${clean ? `${clean}.json` : '.json'}`;
 }
 
+// 응답 헤더 하나를 안전하게 읽는다(ETag 등 CORS로 노출된 헤더용).
+function readResponseHeader(res, name) {
+  try {
+    if (res && res.headers && typeof res.headers.get === 'function') {
+      const value = res.headers.get(name);
+      return value ? String(value) : '';
+    }
+  } catch (_err) { /* ignore */ }
+  return '';
+}
+
 // 로그인한 idToken을 `?auth=`로 붙여 REST 요청을 보낸다(v25).
 // 모바일 네트워크가 끊기거나 백그라운드 전환 뒤 fetch가 영원히 대기하지 않도록
 // AbortController 타임아웃(읽기 12초, 쓰기/전송 10초) + Promise.race 하드 타임아웃 안전망을 둔다.
@@ -1650,6 +1663,27 @@ async function dbFetchAttempt(path, options = {}) {
   const method = options.method || 'GET';
   const hasBody = options.body !== undefined;
   const isRead = method === 'GET';
+  // v26: 조건부 GET(ETag) — X-Firebase-ETag: true로 ETag 응답을 요청하고, 직전 ETag가 있으면
+  // If-None-Match로 보내 변경이 없을 때 HTTP 304(본문 0바이트)로 끝낸다.
+  // 조건부 요청(options.conditional: true)일 때는 항상 { notModified, etag, data }를 돌려주고,
+  // 일반 요청은 v25처럼 JSON(또는 null)을 그대로 돌려준다.
+  const conditional = isRead && options.conditional === true;
+  const requestHeaders = {};
+  if (hasBody) requestHeaders['Content-Type'] = 'application/json';
+  if (conditional) {
+    requestHeaders['X-Firebase-ETag'] = 'true';
+    if (options.etag) requestHeaders['If-None-Match'] = String(options.etag);
+  }
+  let requestUrl = dbUrl(path);
+  if (options.query && typeof options.query === 'object') {
+    const params = new URLSearchParams();
+    for (const key of Object.keys(options.query)) {
+      const value = options.query[key];
+      if (value !== undefined && value !== null) params.set(key, String(value));
+    }
+    const qs = params.toString();
+    if (qs) requestUrl += `${requestUrl.includes('?') ? '&' : '?'}${qs}`;
+  }
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : (isRead ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS);
   const timeoutMessage = isRead
     ? 'Firebase 응답이 없어 연결을 멈췄어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
@@ -1667,9 +1701,9 @@ async function dbFetchAttempt(path, options = {}) {
     let res;
     let text;
     let authRetried = false;
-    const send = () => fetch(authClient.withAuth(dbUrl(path)), {
+    const send = () => fetch(authClient.withAuth(requestUrl), {
       method,
-      headers: hasBody ? { 'Content-Type': 'application/json' } : {},
+      headers: requestHeaders,
       body: hasBody ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',
       signal: controller ? controller.signal : undefined,
@@ -1691,12 +1725,23 @@ async function dbFetchAttempt(path, options = {}) {
         }
       }
 
+      // 304 Not Modified: ETag가 같아 데이터가 그대로다 → 본문 0바이트, item.apply()도 건너뛴다.
+      if (res.status === 304 && conditional) {
+        return {
+          notModified: true,
+          etag: readResponseHeader(res, 'etag') || (options.etag ? String(options.etag) : ''),
+          data: null,
+        };
+      }
+
       if (res.status === 401 || res.status === 403) {
         throw new DbError('permission', '권한이 없어요. Firebase 규칙에서 로그인한 계정에 studio 경로 읽기·쓰기를 허용해 주세요.');
       }
 
       if (!res.ok) {
-        throw new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
+        const httpErr = new DbError('other', `Firebase 요청이 실패했어요 (${res.status}). 잠시 후 다시 시도해 주세요.`);
+        httpErr.status = res.status;
+        throw httpErr;
       }
 
       text = await res.text();
@@ -1704,6 +1749,14 @@ async function dbFetchAttempt(path, options = {}) {
       if (err instanceof DbError) throw err;
       if (timedOut) throw new DbError('timeout', timeoutMessage);
       throw new DbError('network', 'Firebase에 연결하지 못했어요. 인터넷 연결이나 DB 주소를 확인해 주세요.');
+    }
+
+    if (conditional) {
+      let parsed = null;
+      if (text) {
+        try { parsed = JSON.parse(text); } catch (_err) { parsed = null; }
+      }
+      return { notModified: false, etag: readResponseHeader(res, 'etag'), data: parsed };
     }
 
     if (!text) return null;
@@ -1730,13 +1783,17 @@ async function dbFetchAttempt(path, options = {}) {
   }
 }
 
-/* ---------- REST 폴링 (v24: 상시 SSE 제거) ---------- */
+/* ---------- REST 폴링 (v26: ETag 조건부 GET + shallow 폴백 + 활성 탭 우선) ---------- */
 
 // v23까지는 messages · ig_calendar · claude_logs에 EventSource(SSE)를 상시 열어 두었다.
 // 모바일 크롬은 같은 호스트(firebaseio.com)에 HTTP/1.1 연결을 6개까지만 동시에 열기 때문에,
 // 앱 전환·백그라운드 복귀·다중 탭에서는 SSE가 연결을 점유한 채 새 POST(보내기)가 큐에 갇혀
 // '전송 중...'에서 멈췄다. v24부터는 상시 연결을 0개로 두고, 화면이 보이는 동안만
 // 가벼운 REST GET을 순서대로(동시 1개) 폴링한다.
+// v26: 폴링 GET에 Firebase ETag 조건부 요청(X-Firebase-ETag: true + If-None-Match)을 붙여
+// 변경이 없으면 HTTP 304(본문 0바이트)로 끝내고 item.apply()(전체 재렌더링)를 건너뛴다.
+// ETag 응답 헤더를 읽지 못하는 환경이면 ?shallow=true 키 목록 서명 비교 + 30초마다 1회 전체 조회로 폴백한다.
+// 또한 지금 보고 있는 탭의 핵심 데이터만 5초(CORE_POLL_INTERVAL_MS)마다, 나머지는 30초(IDLE_POLL_INTERVAL_MS)마다 확인한다.
 const POLL_ITEMS = {
   messages: {
     path: `${DB_ROOT}/messages`,
@@ -1774,12 +1831,32 @@ const TAB_POLL_ORDER = {
   settings: ['members', 'todos', 'messages', 'claude', 'ig'],
 };
 
+// 탭별로 5초(CORE_POLL_INTERVAL_MS)마다 확인하는 핵심 데이터 1종. 나머지 데이터는 30초(IDLE_POLL_INTERVAL_MS)마다 확인한다.
+const TAB_CORE_KEY = {
+  chat: 'messages',
+  todo: 'todos',
+  insta: 'ig',
+  claude: 'claude',
+  settings: 'members',
+};
+
+function activeCoreKey() {
+  return TAB_CORE_KEY[state.activeTab] || TAB_CORE_KEY.chat;
+}
+
 const poll = {
   timer: null,
   busy: false,
-  queue: [],
+  queue: [],          // [{ key, forceFull }]
   gen: -1,
-  ticks: 0,
+  // ETag 응답 헤더를 읽을 수 있다고 가정하고 시작한다. 200 응답에 ETag가 없거나 ETag 요청이
+  // 거절되면 false로 바꾸고 shallow+30초 전체 조회 폴백으로 전환한다.
+  etagSupported: true,
+  etags: {},          // key -> 직전 ETag (If-None-Match로 보낸다)
+  lastAt: {},         // key -> 마지막 폴링 시도 시각(ms)
+  sigs: {},           // key -> 마지막 적용 데이터 JSON 서명 (shallow 폴백의 apply 스킵용)
+  keySigs: {},        // key -> 마지막 키 목록 서명 (?shallow=true 응답 비교용)
+  fullAt: {},         // key -> 마지막 전체 조회 시각(ms, shallow 폴백의 30초 전체 재조회 주기)
 };
 
 function stopPolling() {
@@ -1789,7 +1866,6 @@ function stopPolling() {
   }
   poll.queue.length = 0;
   poll.gen = -1;
-  poll.ticks = 0;
 }
 
 /** hidden: 폴링 타이머와 대기열을 완전히 비운다(배터리·소켓 낭비 방지). 복귀 시 resumePolling + handleResume이 즉시 갱신한다. */
@@ -1822,24 +1898,40 @@ function pollKeysForActiveTab() {
   return [...base, ...rest];
 }
 
+const POLL_DUE_SLACK_MS = 750; // setInterval 오차(5초가 살짝 일찍 올 때) 보정
+
+/**
+ * 5초 폴링 틱: 지금 보고 있는 탭의 핵심 데이터 + 30초가 지난 나머지 데이터만 확인한다.
+ *   - 활성 탭 핵심 데이터: CORE_POLL_INTERVAL_MS(5초)마다
+ *   - 다른 탭·목록 데이터: IDLE_POLL_INTERVAL_MS(30초)마다
+ */
 function pollTick(gen) {
   if (state.mode !== 'connected' || gen !== rt.gen) return;
   if (document.visibilityState === 'hidden') return;
-  poll.ticks += 1;
-  // 핵심 데이터(messages · claude_logs · ig_calendar)는 매 틱(5초),
-  // 가벼운 목록(todos · members)은 3틱(15초 = LIST_POLL_INTERVAL_MS)마다 순서대로 읽는다.
-  const listEveryTicks = Math.max(1, Math.round(LIST_POLL_INTERVAL_MS / CORE_POLL_INTERVAL_MS));
-  const includeLists = poll.ticks % listEveryTicks === 0;
-  const due = pollKeysForActiveTab().filter((key) => POLL_ITEMS[key].core || includeLists);
+  const now = Date.now();
+  const coreKey = activeCoreKey();
+  const due = [];
+  for (const key of pollKeysForActiveTab()) {
+    const interval = key === coreKey ? CORE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
+    if (now - (poll.lastAt[key] || 0) >= interval - POLL_DUE_SLACK_MS) due.push(key);
+  }
   if (due.length) enqueuePoll(due, gen);
 }
 
 function enqueuePoll(keys, gen, options = {}) {
   if (state.mode !== 'connected' || gen !== rt.gen) return;
-  for (const key of (options.front ? keys.slice().reverse() : keys)) {
-    if (!POLL_ITEMS[key] || poll.queue.includes(key)) continue;
-    if (options.front) poll.queue.unshift(key);
-    else poll.queue.push(key);
+  const forceFull = options.forceFull === true;
+  const list = options.front ? keys.slice().reverse() : keys;
+  for (const key of list) {
+    if (!POLL_ITEMS[key]) continue;
+    const existing = poll.queue.find((entry) => entry.key === key);
+    if (existing) {
+      if (forceFull) existing.forceFull = true;
+      continue;
+    }
+    const entry = { key, forceFull };
+    if (options.front) poll.queue.unshift(entry);
+    else poll.queue.push(entry);
   }
   pumpPollQueue(gen);
 }
@@ -1852,8 +1944,8 @@ async function pumpPollQueue(gen) {
   try {
     while (poll.queue.length && state.mode === 'connected' && gen === rt.gen) {
       if (document.visibilityState === 'hidden') break;
-      const key = poll.queue.shift();
-      await pollKey(key, gen);
+      const entry = poll.queue.shift();
+      await pollKey(entry.key, gen, { forceFull: entry.forceFull });
     }
   } finally {
     poll.busy = false;
@@ -1863,15 +1955,51 @@ async function pumpPollQueue(gen) {
   }
 }
 
+function keyListSignature(val) {
+  if (!val || typeof val !== 'object') return '';
+  return Object.keys(val).sort().join('\u0001');
+}
+
+function jsonSignature(val) {
+  try { return JSON.stringify(val); } catch (_err) { return `unsignable:${Date.now()}`; }
+}
+
+/** 데이터를 화면에 반영(item.apply)하고 서명·시각을 기록한다. */
+function applyPollData(key, item, data) {
+  poll.sigs[key] = jsonSignature(data);
+  poll.keySigs[key] = keyListSignature(data);
+  poll.fullAt[key] = Date.now();
+  item.apply(data);
+}
+
 /** REST GET 1회로 해당 목록을 읽어 최신화한다. 성공하면 연결 정상으로 표시한다. */
 async function pollKey(key, gen, options = {}) {
   const item = POLL_ITEMS[key];
   if (!item) return false;
   if (state.mode !== 'connected' || gen !== rt.gen) return false;
+  poll.lastAt[key] = Date.now(); // 실패해도 같은 틱에서 반복 요청하지 않게 시도 시각을 먼저 남긴다
+  const forceFull = options.forceFull === true;
   try {
-    const val = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS });
+    if (poll.etagSupported) {
+      try {
+        await pollKeyEtag(key, item, forceFull);
+        if (state.mode !== 'connected' || gen !== rt.gen) return false;
+        markPollHealthy();
+        return true;
+      } catch (err) {
+        // ETag 요청 헤더가 CORS/서버에서 거절됐거나 네트워크 오류면 일반 GET으로 한 번 확인한다.
+        // 일반 GET은 성공하면 이 환경은 ETag를 못 쓴다고 판단해 shallow 폴백으로 전환한다.
+        if (!(err && (err.kind === 'network' || err.kind === 'other'))) throw err;
+        const plain = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS });
+        if (state.mode !== 'connected' || gen !== rt.gen) return false;
+        poll.etagSupported = false;
+        applyPollData(key, item, plain);
+        markPollHealthy();
+        return true;
+      }
+    }
+    await pollKeyShallow(key, item, forceFull);
     if (state.mode !== 'connected' || gen !== rt.gen) return false;
-    item.apply(val);
     markPollHealthy();
     return true;
   } catch (err) {
@@ -1899,6 +2027,59 @@ async function pollKey(key, gen, options = {}) {
   }
 }
 
+/**
+ * ETag 조건부 GET.
+ * - 304 Not Modified(본문 0바이트): 데이터가 그대로 → item.apply()(전체 재렌더링)를 건너뛴다.
+ * - 200: 본문을 반영하고 새 ETag를 저장한다(새 키 추가든 기존 항목 수정이든 즉시 감지).
+ * - 200인데 ETag 헤더가 비어 있으면 브라우저가 헤더를 못 읽는 환경 → shallow 폴백으로 전환한다.
+ */
+async function pollKeyEtag(key, item, forceFull) {
+  const prevEtag = forceFull ? '' : (poll.etags[key] || '');
+  const res = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS, conditional: true, etag: prevEtag });
+  const notModified = !!(res && res.notModified === true);
+  const etag = res && typeof res.etag === 'string' ? res.etag : '';
+  if (notModified) {
+    if (etag) poll.etags[key] = etag;
+    poll.fullAt[key] = Date.now();
+    return;
+  }
+  const data = res ? res.data : null;
+  if (!etag) {
+    poll.etagSupported = false;
+    applyPollData(key, item, data);
+    return;
+  }
+  poll.etags[key] = etag;
+  applyPollData(key, item, data);
+}
+
+/**
+ * ETag를 못 쓸 때의 폴백(shallow + 30초 전체 조회).
+ * 1) 평소에는 ?shallow=true로 키 목록만 받아(60~84배 작음) 직전 키 목록 서명과 비교한다.
+ *    키 목록이 그대로면 아무것도 하지 않는다(apply 생략).
+ * 2) 키가 추가·삭제됐으면 곧바로 전체 조회해 반영한다.
+ * 3) 키 변화가 없어도 SHALLOW_FULL_REFRESH_MS(30초)마다 1회 전체 조회해 기존 항목 내용 수정을 반영한다.
+ *    전체 조회 결과의 JSON 서명이 직전과 같으면 item.apply()(DOM 재렌더링)를 건너뛴다.
+ */
+async function pollKeyShallow(key, item, forceFull) {
+  const now = Date.now();
+  const hasSig = Object.prototype.hasOwnProperty.call(poll.sigs, key);
+  const fullDue = forceFull || !hasSig || !poll.fullAt[key] || (now - poll.fullAt[key] >= SHALLOW_FULL_REFRESH_MS);
+  if (!fullDue) {
+    const keysMap = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS, query: { shallow: 'true' } });
+    if (state.mode !== 'connected') return;
+    if (keyListSignature(keysMap) === poll.keySigs[key]) return; // 키 변화 없음 → 30초 전체 조회 전까지 스킵
+  }
+  const data = await dbFetch(item.path, { timeoutMs: READ_TIMEOUT_MS });
+  if (state.mode !== 'connected') return;
+  const sig = jsonSignature(data);
+  const keysSig = keyListSignature(data);
+  const changed = forceFull || !hasSig || sig !== poll.sigs[key] || keysSig !== poll.keySigs[key];
+  poll.fullAt[key] = Date.now();
+  if (!changed) return; // 전체 조회는 했지만 직전 JSON 서명과 같음 → item.apply() 생략
+  applyPollData(key, item, data);
+}
+
 function markPollHealthy() {
   const wasHealthy = conn.connected && state.conn === 'connected';
   conn.connected = true;
@@ -1913,27 +2094,27 @@ function markPollHealthy() {
   if (!wasHealthy) recomputeConn();
 }
 
-/** 쓰기 성공·탭 전환 직후 해당 목록을 즉시 1회 다시 읽는다. */
+/** 쓰기 성공·탭 전환 직후 해당 목록을 즉시 1회 전체 조회한다(forceFull: ETag 조건 없이 본문을 받아 바로 반영). */
 function refreshNow(key, options = {}) {
   if (state.mode !== 'connected' || !POLL_ITEMS[key]) return Promise.resolve(false);
   const gen = rt.gen;
-  if (options.await) return pollKey(key, gen, { silent: options.silent === true });
-  enqueuePoll([key], gen, { front: true });
+  if (options.await) return pollKey(key, gen, { silent: options.silent === true, forceFull: true });
+  enqueuePoll([key], gen, { front: true, forceFull: true });
   return Promise.resolve(true);
 }
 
-/** 화면 복귀 시 모든 목록을 순차로 즉시 한 번씩 최신화한다. */
+/** 화면 복귀 시 모든 목록을 순차로 즉시 한 번씩 강제 전체 조회한다. */
 function refreshAllNow() {
   if (state.mode !== 'connected') return;
-  enqueuePoll(pollKeysForActiveTab(), rt.gen, { front: true });
+  enqueuePoll(pollKeysForActiveTab(), rt.gen, { front: true, forceFull: true });
 }
 
-/** 탭 전환 직후: 그 탭이 보는 앞쪽 두 항목을 즉시 다시 읽는다. */
+/** 탭 전환 직후: 지금 보고 있는 탭의 핵심 데이터(+항상 보이는 팀원 상태)를 즉시 강제 전체 조회한다. */
 function refreshActiveTabNow() {
   if (state.mode !== 'connected') return;
-  const order = TAB_POLL_ORDER[state.activeTab] || TAB_POLL_ORDER.chat;
-  const keys = order.slice(0, 2).filter((key) => POLL_ITEMS[key]);
-  enqueuePoll(keys, rt.gen, { front: true });
+  const keys = [activeCoreKey()];
+  if (!keys.includes('members')) keys.push('members');
+  enqueuePoll(keys, rt.gen, { front: true, forceFull: true });
 }
 
 function closeStreams() {
@@ -2032,7 +2213,7 @@ async function connectRealtime(options = {}) {
   // 초기 1회: 지금 보고 있는 탭의 데이터부터 순서대로(동시 1개) 읽는다.
   for (const key of pollKeysForActiveTab()) {
     if (state.mode !== 'connected' || gen !== rt.gen) return;
-    await pollKey(key, gen);
+    await pollKey(key, gen, { forceFull: true }); // 초기 조회·복귀는 ETag 조건 없이 전체를 받아 바로 반영한다
     if (!conn.connected) return; // 첫 조회부터 실패 — noteTransientFailure가 오류 상태·재연결을 맡는다
   }
   if (state.mode === 'connected' && gen === rt.gen) startPolling(gen);
