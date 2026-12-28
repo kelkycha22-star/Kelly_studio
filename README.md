@@ -1,6 +1,6 @@
 # Kelly 스튜디오
 
-Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시아(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
+Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루나레나(뮤즈)**, **제미나이(Gemini)** 네 AI와 함께하는 실시간 협업 웹페이지입니다.
 
 - **배포**: GitHub Pages (정적 사이트, 빌드 과정 없음)
 - **실시간 동기화**: Firebase Realtime Database — 상시 SSE 연결 없이 화면이 보일 때만 가벼운 REST `GET` 폴링(활성 탭 핵심 데이터 5초 · 나머지 30초, 백그라운드에서는 일시정지) (v24) + 모든 요청에 로그인 사용자의 `?auth=<idToken>` 부착·401 시 자동 갱신·1회 재시도 (v25) + **ETag 조건부 GET(`X-Firebase-ETag: true` + `If-None-Match`)으로 변경이 없으면 HTTP 304(0바이트)·재렌더링 생략**, 못 쓰는 환경은 `?shallow=true` 키 목록 서명 비교 + 30초 전체 조회 폴백 (v26)
@@ -12,7 +12,7 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 
 | 탭 | 내용 |
 | --- | --- |
-| **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루시아(뮤즈)`, `제미나이(Gemini)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인). 모바일(≤760px)에서는 4명 카드가 헤더·탭과 함께 한 화면(390×844)에 모두 들어오도록 가로 스크롤 대신 **2열 컴팩트 그리드**로 표시합니다(v20) |
+| **우리 팀** | `bibi(피클)`, `클로드(Claude)`, `루나레나(뮤즈)`, `제미나이(Gemini)`의 실시간 상태 카드(대기 중 · 작업 중 · 자리 비움 · 오프라인). 모바일(≤760px)에서는 4명 카드가 헤더·탭과 함께 한 화면(390×844)에 모두 들어오도록 가로 스크롤 대신 **2열 컴팩트 그리드**로 표시합니다(v20) |
 | **사내 채팅방** | Kelly와 네 AI가 나누는 대화. 보내는 사람을 골라 메시지를 보내면 Firebase에 저장되고 전송 성공 직후 즉시 다시 읽어 화면에 표시합니다(평소 5초마다 폴링). 메시지 안의 `http(s)://` URL은 새 창 링크로 열림. 평소에는 최신 대화(`/studio/messages`)만 보고, 그 이전 대화는 상단 **`📦 지난 대화 보기`** 버튼을 눌렀을 때만 `/studio/messages_archive`를 REST로 한 번 읽어 위에 펼쳐 보여 줍니다 |
 | **할일 보드** | `할 일 → 진행 중 → 완료` 3단계 보드. 카테고리(`👓 안경테 · EYE-001`, `📱 인스타 · IG-001`, `🏢 스튜디오 · 운영`, `📝 일상 · 기타`) 뱃지와 상단 필터 칩(건수 배지), 담당자 지정, 상태 이동, 삭제. 서브 타이틀(`subtitle`)이 있으면 제목 바로 아래에 현재 진행 내용이 강조 줄로 표시됩니다. 세부내역(`detail`)과 결과 링크(`links`)가 있으면 카드를 누르면 펼쳐짐 |
 | **🤖 클로드** | 피클과 클로드가 주고받은 대화만 모아 보는 전용 탭(`#claude`, v21). Firebase `/studio/claude_logs`를 REST 폴링(5초, 전송 직후 즉시 재조회)으로 최신화해 시간순(`ts` 오름차순)으로 톡방 형태 말풍선으로 보여 줍니다. 말풍선마다 발신자(피클/클로드/Kelly)·주제(`topic`)·시각이 표시되고, `status: "pending"`인 메시지에는 작은 **⏳ 전달 대기** 배지가 붙습니다. 하단 입력창에서 **클로드에게 보낼 내용**을 보내면 `{sender: "kelly", author: "Kelly", role: "Owner", text, status: "pending", ts}`로 `/studio/claude_logs`에 저장됩니다 |
@@ -29,6 +29,8 @@ Kelly의 1인 AI 오피스 — **피클(bibi)**, **클로드(Claude)**, **루시
 > **v24**: 모바일 크롬 `전송 중...` 멈춤의 근본 원인인 **상시 `EventSource` SSE 연결 3개(`messages` · `ig_calendar` · `claude_logs`)를 모두 제거**하고, 동시 연결을 점유하지 않는 가벼운 **REST `GET` 폴링**으로 전환했습니다. 평상시 연결 점유 0개라 `보내기`(`POST`)를 누르면 대기열 없이 즉시 전송됩니다. 화면이 보이는 동안 핵심 데이터(`messages` · `claude_logs` · `ig_calendar`)는 **5초**, 목록(`todos` · `members`)은 **15초** 주기로 순서대로(동시 1개) 폴링하고, `hidden` 상태에서는 폴링 타이머를 완전히 멈춥니다. `visible` · `focus` · `online` 복귀 시 즉시 1회 최신화하고, 메시지 전송·할일/일정 쓰기 성공 직후에는 해당 목록을 바로 재조회합니다. 읽기 타임아웃 **12초**, 쓰기 타임아웃 **10초** + `Promise.race` 하드 타임아웃(+0.5초)으로 `전송 중...`이 반드시 풀리며, 이미 연결된 상태의 일시 실패 1회는 빨간 배너 없이 다음 폴링에서 조용히 재시도합니다.
 > **v25**: 잠금을 패스코드 화면 잠금에서 **Firebase 이메일/비밀번호 로그인**으로 전환했습니다. `auth.js`가 Identity Toolkit REST(`accounts:signInWithPassword`)로 로그인하고 `refresh_token`으로 만료 5분 전에 자동 갱신하며, Realtime Database REST·폴링 요청마다 `?auth=<idToken>`을 붙입니다. `401` 응답이 오면 토큰을 한 번 갱신해 같은 요청을 1회 재시도하고, 갱신까지 거절되면 로그인 화면으로 돌아갑니다. 이메일은 코드에 넣지 않고(마지막 로그인 이메일만 이 브라우저 `localStorage`에 기억), 비밀번호는 저장하지 않습니다.
 > **v26**: 폴링을 **고속·경량**으로 바꿨습니다. 폴링 GET에 Firebase **ETag 조건부 요청**(`X-Firebase-ETag: true` + `If-None-Match: <직전 ETag>`)을 붙여, 데이터가 그대로면 **HTTP 304(본문 0바이트)**로 끝나고 `item.apply()`(전체 재렌더링)를 건너뜁니다. 새 키 추가뿐 아니라 기존 항목 수정까지 ETag가 바뀌는 즉시(다음 5초 폴링) 200 본문으로 받아 반영합니다. ETag 응답 헤더를 읽지 못하거나 요청이 거절되는 환경이면 자동으로 **`?shallow=true` 키 목록 서명 비교**(추가·삭제를 60~84배 적은 바이트로 감지) + **30초마다 1회 전체 조회**(기존 항목 내용 수정 반영)로 폴백하고, 키 목록·JSON 서명이 직전과 같으면 `item.apply()`를 건너뜁니다. 폴링 주기는 **지금 보고 있는 탭의 핵심 데이터만 5초**(`CORE_POLL_INTERVAL_MS`), 다른 탭·목록 데이터는 **30초**(`IDLE_POLL_INTERVAL_MS`)마다 확인하며, 탭 전환(`refreshActiveTabNow`)·메시지 전송·수정 직후(`refreshNow`)·앱 복귀(`refreshAllNow`) 때는 ETag 조건 없이 **강제 전체 조회**(`forceFull: true`)로 최신 상태를 바로 반영합니다. 로그인·토큰 자동 갱신(`auth.js`), `dbFetch` 401 1회 갱신 재시도, 순차 REST 폴링(SSE 0개), DB 규칙은 v25 그대로 유지합니다.
+>
+> **v27**: 팀원 표시 이름을 **`루시아` → `루나레나`**로 바꿨습니다(사용자 승인). 화면 라벨(`우리 팀` 카드·보내기/담당자 선택·인스타 담당/검수자 예시·의견 작성자)만 바꾸고, 내부 ID `lucia`(`/studio/members/lucia`, `sender`/`assignee`/`person: 'lucia'`)와 Firebase에 저장된 기존 데이터는 그대로 둡니다. 과거 `루시아` 라벨로 저장된 수정자·작성자·담당자·검수자 값은 화면에서만 `루나레나`로 읽습니다. 자산 버전 v27·SW 캐시 `kelly-studio-v27`.
 
 Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·대화·할일을 둘러볼 수 있고, 연동 설정 가이드가 함께 표시됩니다. 데모 모드에서는 입력이 잠깁니다.
 
@@ -67,7 +69,7 @@ Firebase를 아직 연결하지 않아도 **데모 모드**로 샘플 상태·�
 }
 ```
 
-> 로그인한 사용자(`auth != null`)에게만 `studio` 경로를 연다는 최종 목표 규칙입니다. 이 앱(v26)과 로컬 스크립트·Apps Script가 모두 `?auth=<idToken>`을 붙이도록 준비가 끝나면 이 규칙으로 한 번에 잠급니다.
+> 로그인한 사용자(`auth != null`)에게만 `studio` 경로를 연다는 최종 목표 규칙입니다. 이 앱(v27)과 로컬 스크립트·Apps Script가 모두 `?auth=<idToken>`을 붙이도록 준비가 끝나면 이 규칙으로 한 번에 잠급니다.
 
 ### 2. 페이지에서 연결
 
@@ -100,8 +102,8 @@ https://<사용자>.github.io/<저장소>/?db=https://<프로젝트>-default-rtd
 | 지난 대화 보관함 | `/studio/messages_archive/{pushId}` | `/studio/messages`와 같은 필드(`sender`, `text`, `ts`) | 앱에서는 읽기 전용(📦 지난 대화 보기 클릭 시 REST 1회 조회). 하루 정리 스케줄이 60건 초과분을 옮겨 둡니다 |
 | 할일 | `/studio/todos/{pushId}` | `title` (string, 최대 80), `subtitle` (string, 선택·최대 160 — 카드 제목 아래 현재 진행 내용), `assignee` (`kelly` \| `bibi` \| `claude` \| `lucia` \| `gemini`), `status` (`todo` \| `doing` \| `done`), `createdAt` (number, ms), `category` (`eye` \| `ig` \| `studio` \| `life`, 선택), `detail` (string, 선택·최대 2000, 줄바꿈 유지), `links` (`[{label, url}]`, 선택·http/https URL 최대 10개) | 할일 추가·상태 변경·삭제 |
 | 멤버 상태 | `/studio/members/{bibi\|claude\|lucia\|gemini}` | `status` (`online` \| `working` \| `away` \| `offline`), `note` (string, 최대 120) | 멤버 카드 표시(30초 폴링, 연동 설정 탭에서는 5초) |
-| 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루시아`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
-| 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루시아` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
+| 인스타 달력 | `/studio/ig_calendar/{id}` | `id`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `title`, `axis` (`1` \| `2` \| `5`), `format` (`reel` \| `card` \| `text`), `status` (`plan` \| `producing` \| `review` \| `ready` \| `published`), `hook`, `wisdom`, `note`, `owner` (담당자, 예: `피클`), `reviewer` (검수자, 예: `루나레나`), `metrics` (발행 후 성과 메모, 조회·저장·공유), `createdBy`, `createdAt`, `updatedBy`, `updatedAt`, `conflict` (boolean) | 달력 탭 표시·수정 |
+| 일정 의견 | `/studio/ig_calendar/{id}/comments/{pushId}` | `author` (`Kelly` \| `피클` \| `클로드` \| `루나레나` \| `제미나이`), `ts` (number, ms), `text` (최대 500) | 상세 패널 '팀원 의견' 등록 |
 | 일정 수정 이력 | `/studio/ig_calendar/{id}/history/{pushId}` | `author`, `ts`, `summary` (무엇을 고쳤는지), `reason` (수정 사유, 선택), `conflict` (boolean, 선택) | 수정 저장 시 자동 기록 |
 | 클로드 대화 | `/studio/claude_logs/{id}` | `sender` (`bibi` \| `claude` \| `kelly`), `author` (표시 이름: `피클` \| `클로드` \| `Kelly`), `topic` (선택 — 대화 주제), `text` (string, 최대 500), `ts` (number, ms), `status` (선택 — `pending`이면 **⏳ 전달 대기** 배지), `role` (`Owner` — Kelly가 보낸 메시지) | 🤖 클로드 탭 표시(클로드 탭 활성 시 5초, 다른 탭에서는 30초 폴링) · 하단 입력창에서 보내기(`POST`, `sender: "kelly"`, `status: "pending"`) |
 
@@ -149,7 +151,7 @@ studio/
 - **⚠️ 지난 일정 미완료**: 오늘 날짜(`YYYY-MM-DD`)보다 과거인데 `status`가 `published`가 아니면 달력 날짜 칸에 ⚠ 배지, 목록·상세 카드에 `⚠️ 지난 일정 미완료` 배지가 붙습니다.
 - **담당·검수자·성과 기록**: 모든 일정에 `owner`(담당자) · `reviewer`(검수자) · `metrics`(발행 후 성과 — 조회·저장·공유 메모) 필드가 있습니다. 상세 보기에 표시되고, 수정·추가 폼에서 누구나 고칠 수 있으며 바뀌면 `history`에 자동 기록됩니다.
 - **📅 날짜 옮기기**: 상세의 `📅 날짜 옮기기` 버튼을 누르면 수정 폼이 열리고 날짜 입력으로 초점이 이동합니다. 날짜 옆 `+1일 · +2일 · +3일 · +1주` 버튼으로 빠르게 옮긴 뒤 저장하면 `history`에 `날짜: … → …` 로그가 남습니다(모바일에서 드래그 앤 드롭 대신 사용).
-- 팀원(Kelly · 피클 · 클로드 · 루시아 · 제미나이) 누구나 일정을 수정할 수 있고, 저장할 때마다 변경 항목 요약(`상태: 기획 → 제작중`, `제목: "…" → "…"` 등)과 수정 사유(`reason`)가 `history`에 자동으로 추가됩니다. `updatedBy`·`updatedAt`도 함께 갱신됩니다.
+- 팀원(Kelly · 피클 · 클로드 · 루나레나 · 제미나이) 누구나 일정을 수정할 수 있고, 저장할 때마다 변경 항목 요약(`상태: 기획 → 제작중`, `제목: "…" → "…"` 등)과 수정 사유(`reason`)가 `history`에 자동으로 추가됩니다. `updatedBy`·`updatedAt`도 함께 갱신됩니다.
 - **충돌 감지**: 편집을 시작할 때의 `updatedAt`을 `expectedUpdatedAt`으로 두고, 저장 직전에 Firebase의 현재 `updatedAt`과 비교합니다. 다르면 덮어쓰기 전에 경고를 띄우고, 그래도 덮어쓰면 `conflict: true`와 함께 `history`에 `[충돌 후 덮어쓰기]` 기록이 남습니다. `conflict: true`인 일정은 달력 칩과 상세에 ⚠ 충돌 배지가 표시되어 피클(팀장)이 근거를 대조해 정리합니다.
 
 외부 팀원·스케줄러가 REST로 의견 추가·수정 로그를 남기는 예시(로그인 토큰을 `?auth=<idToken>`으로 함께 보냅니다):
@@ -162,10 +164,10 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 # 일정 수정 + 수정 이력 기록 (updatedAt·updatedBy 갱신, reason 필수 권장)
 curl -s -X PATCH -H "Content-Type: application/json" \
-  -d '{"status":"producing","updatedBy":"루시아","updatedAt":1766000000000}' \
+  -d '{"status":"producing","updatedBy":"루나레나","updatedAt":1766000000000}' \
   "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>.json?auth=<idToken>"
 curl -s -X POST -H "Content-Type: application/json" \
-  -d '{"author":"루시아","ts":1766000000000,"summary":"상태: 기획 → 제작중","reason":"일정 조정"}' \
+  -d '{"author":"루나레나","ts":1766000000000,"summary":"상태: 기획 → 제작중","reason":"일정 조정"}' \
   "https://<프로젝트>-default-rtdb.firebaseio.com/studio/ig_calendar/<id>/history.json?auth=<idToken>"
 ```
 

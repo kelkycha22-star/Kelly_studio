@@ -1,4 +1,4 @@
-/* Kelly 스튜디오 — app.js (v26)
+/* Kelly 스튜디오 — app.js (v27)
  *
  * - 정적 페이지(GitHub Pages) 하나로 동작한다. 빌드·외부 SDK 없음.
  * - Firebase Realtime Database 주소·Web API Key·Claude API 키는
@@ -7,13 +7,14 @@
  *   로그인 토큰(idToken·refreshToken)은 localStorage에만 저장하고 만료 전에 자동 갱신하며,
  *   모든 Realtime Database REST 요청에 `?auth=<idToken>`을 붙인다.
  * - 데이터: Realtime Database REST + 가벼운 GET 폴링
- *   (v24: 상시 SSE 제거, v25: auth 연동, v26: ETag 조건부 GET 304 스킵 + shallow 폴백 + 활성 탭 우선 5초/30초 폴링).
+ *   (v24: 상시 SSE 제거, v25: auth 연동, v26: ETag 조건부 GET 304 스킵 + shallow 폴백 + 활성 탭 우선 5초/30초 폴링,
+ *    v27: 팀원 표시 이름 '루시아' → '루나레나' — 내부 ID `lucia`와 저장 데이터는 그대로).
  */
 
-import { createAuthClient } from './auth.js?v=26';
+import { createAuthClient } from './auth.js?v=27';
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v26';
+const APP_VERSION = 'v27';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_API = 'kellyStudio.firebaseApiKey';
@@ -41,14 +42,14 @@ const PEOPLE = {
   kelly: { id: 'kelly', name: 'Kelly', role: '나', short: 'K', symbol: '✨', color: '#a493e6', color2: '#7561c9', dot: '#8a78d6' },
   bibi:  { id: 'bibi',  name: 'bibi',  role: '피클',  short: 'b', symbol: '💎', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
   claude:{ id: 'claude',name: '클로드', role: 'Claude', short: 'C', symbol: '🧡', color: '#e3a781', color2: '#c4784f', dot: '#cf8659' },
-  lucia: { id: 'lucia', name: '루시아', role: '뮤즈',  short: 'L', symbol: '💜', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
+  lucia: { id: 'lucia', name: '루나레나', role: '뮤즈',  short: 'L', symbol: '💜', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
   gemini:{ id: 'gemini',name: '제미나이', role: 'Gemini', short: 'G', symbol: '🔷', color: '#6cb6ea', color2: '#3b82f6', dot: '#4f9fe0' },
 };
 
 const MEMBERS = {
   bibi:   { name: 'bibi',   roleTag: '피클',   fullRole: '개인 비서 · 실행 담당', demoStatus: 'working', demoNote: '오늘 할 일을 정리하고 있어요' },
   claude: { name: '클로드', roleTag: 'Claude', fullRole: '기획 · 글 다듬기',     demoStatus: 'working', demoNote: '기획안 초안을 다듬고 있어요' },
-  lucia:  { name: '루시아', roleTag: '뮤즈',   fullRole: '콘텐츠 · 인스타 분석', demoStatus: 'online',  demoNote: '콘텐츠 아이디어를 메모 중이에요' },
+  lucia:  { name: '루나레나', roleTag: '뮤즈',   fullRole: '콘텐츠 · 인스타 분석', demoStatus: 'online',  demoNote: '콘텐츠 아이디어를 메모 중이에요' },
   gemini: { name: '제미나이', roleTag: 'Gemini', fullRole: '기획 · 문서 · 시트 검토', demoStatus: 'online',  demoNote: 'IG-002 1차 결론안을 검토하고 있어요' },
 };
 
@@ -120,21 +121,29 @@ const IG_STATUS_FILTERS = [
   { id: 'published', label: '✅ 발행완료',          cls: 'ig-sfilter--published' },
 ];
 
-// 팀원(Kelly · 피클 · 클로드 · 루시아 · 제미나이) 누구나 수정·의견 작성 가능. author는 표시 이름으로 저장한다.
+// 팀원(Kelly · 피클 · 클로드 · 루나레나 · 제미나이) 누구나 수정·의견 작성 가능. author는 표시 이름으로 저장한다.
 const IG_AUTHORS = [
   { name: 'Kelly',    person: 'kelly' },
   { name: '피클',      person: 'bibi' },
   { name: '클로드',    person: 'claude' },
-  { name: '루시아',    person: 'lucia' },
+  { name: '루나레나',  person: 'lucia' },
   { name: '제미나이',  person: 'gemini' },
 ];
+// v27: 팀원 표시 이름 변경 — 내부 ID(`lucia`)와 저장 데이터는 그대로, 과거 '루시아'로 저장된 라벨도 화면에서는 '루나레나'로 읽는다.
 const IG_AUTHOR_ALIASES = {
   kelly: 'Kelly', '켈리': 'Kelly',
   bibi: '피클', '피클': '피클', '피클(bibi)': '피클', 'bibi · 피클': '피클',
   claude: '클로드', '클로드': '클로드', 'claude · 클로드': '클로드',
-  lucia: '루시아', '루시아': '루시아', 'lucia · 뮤즈': '루시아', '뮤즈': '루시아',
+  lucia: '루나레나', '루나레나': '루나레나', '루시아': '루나레나', 'lucia · 뮤즈': '루나레나', '뮤즈': '루나레나',
   gemini: '제미나이', '제미나이': '제미나이', 'gemini · 제미나이': '제미나이',
 };
+// v27: 화면 표시용 이름 별칭 — 과거 '루시아'로 저장된 수정자·담당자·검수자·작성자 라벨도 화면에서는 '루나레나'로 보여 준다(저장 데이터는 바꾸지 않음).
+const LEGACY_TEAM_LABELS = { '루시아': '루나레나', 'lucia': '루나레나', 'lucia · 뮤즈': '루나레나' };
+function localizeTeamLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  return Object.prototype.hasOwnProperty.call(LEGACY_TEAM_LABELS, text) ? LEGACY_TEAM_LABELS[text] : text;
+}
 
 // 달력에 표시할 공휴일/명절 라벨 (2027년 월력요항 기준)
 const IG_DAY_TAGS = {
@@ -413,7 +422,7 @@ function snapshotToClaudeLogs(val) {
       return {
         id,
         sender,
-        author: typeof v.author === 'string' && v.author.trim() ? v.author.trim().slice(0, 40) : fallbackAuthor,
+        author: localizeTeamLabel(typeof v.author === 'string' && v.author.trim() ? v.author.trim().slice(0, 40) : fallbackAuthor),
         topic: typeof v.topic === 'string' ? v.topic.trim().slice(0, 80) : '',
         text: String(v.text).slice(0, 4000),
         status: typeof v.status === 'string' ? v.status.trim().slice(0, 24) : '',
@@ -543,8 +552,8 @@ function snapshotToIgCalendar(val) {
       hook: typeof v.hook === 'string' ? v.hook.trim().slice(0, 600) : '',
       wisdom: typeof v.wisdom === 'string' ? v.wisdom.trim().slice(0, 600) : '',
       note: typeof v.note === 'string' ? v.note.trim().slice(0, 1500) : '',
-      owner: typeof v.owner === 'string' ? v.owner.trim().slice(0, 40) : '',
-      reviewer: typeof v.reviewer === 'string' ? v.reviewer.trim().slice(0, 40) : '',
+      owner: localizeTeamLabel(typeof v.owner === 'string' ? v.owner.trim().slice(0, 40) : ''),
+      reviewer: localizeTeamLabel(typeof v.reviewer === 'string' ? v.reviewer.trim().slice(0, 40) : ''),
       metrics: typeof v.metrics === 'string' ? v.metrics.trim().slice(0, 600) : (v.metrics && typeof v.metrics === 'object' ? JSON.stringify(v.metrics).slice(0, 600) : ''),
       createdBy: normalizeIgAuthor(v.createdBy || '피클'),
       createdAt,
@@ -3523,7 +3532,7 @@ function buildIgEditForm(item) {
 
   const reviewerField = igFormField('검수자 (reviewer)', 'igEditReviewer');
   const reviewerInput = buildIgTextInput('igEditReviewer', 'text', item.reviewer, 40);
-  reviewerInput.placeholder = '예: 루시아';
+  reviewerInput.placeholder = '예: 루나레나';
   reviewerField.appendChild(reviewerInput);
   grid.appendChild(reviewerField);
   form.appendChild(grid);
@@ -3971,7 +3980,7 @@ function buildIgAddForm(dateKey) {
 
   const reviewerField = igFormField('검수자 (reviewer)', 'igAddReviewer');
   const reviewerInput = buildIgTextInput('igAddReviewer', 'text', '', 40);
-  reviewerInput.placeholder = '예: 루시아';
+  reviewerInput.placeholder = '예: 루나레나';
   reviewerField.appendChild(reviewerInput);
   grid.appendChild(reviewerField);
   form.appendChild(grid);
