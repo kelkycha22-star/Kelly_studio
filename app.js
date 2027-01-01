@@ -1,4 +1,4 @@
-/* Kelly 스튜디오 — app.js (v27)
+/* Kelly 스튜디오 — app.js (v28)
  *
  * - 정적 페이지(GitHub Pages) 하나로 동작한다. 빌드·외부 SDK 없음.
  * - Firebase Realtime Database 주소·Web API Key·Claude API 키는
@@ -8,13 +8,14 @@
  *   모든 Realtime Database REST 요청에 `?auth=<idToken>`을 붙인다.
  * - 데이터: Realtime Database REST + 가벼운 GET 폴링
  *   (v24: 상시 SSE 제거, v25: auth 연동, v26: ETag 조건부 GET 304 스킵 + shallow 폴백 + 활성 탭 우선 5초/30초 폴링,
- *    v27: 팀원 표시 이름 '루시아' → '루나레나' — 내부 ID `lucia`와 저장 데이터는 그대로).
+ *    v27: 팀원 표시 이름 '루시아' → '루나레나' — 내부 ID `lucia`와 저장 데이터는 그대로,
+ *    v28: 피클 표시 이름 'bibi' → 'vivivi' — 내부 ID `bibi`와 저장 데이터는 그대로).
  */
 
-import { createAuthClient } from './auth.js?v=27';
+import { createAuthClient } from './auth.js?v=28';
 
 // 화면의 버전 배지(#appVersionBadge)와 맞히는 현재 앱 버전 — 자산 쿼리·SW 버전과 함께 올린다
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v28';
 
 const STORAGE_KEY_DB = 'kellyStudio.firebaseUrl';
 const STORAGE_KEY_API = 'kellyStudio.firebaseApiKey';
@@ -40,14 +41,14 @@ const SHALLOW_FULL_REFRESH_MS = 30000; // ETag를 못 쓸 때(shallow 폴백): �
 
 const PEOPLE = {
   kelly: { id: 'kelly', name: 'Kelly', role: '나', short: 'K', symbol: '✨', color: '#a493e6', color2: '#7561c9', dot: '#8a78d6' },
-  bibi:  { id: 'bibi',  name: 'bibi',  role: '피클',  short: 'b', symbol: '💎', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
+  bibi:  { id: 'bibi',  name: 'vivivi', role: '피클',  short: 'v', symbol: '💎', color: '#a493e6', color2: '#7a66cc', dot: '#8a78d6' },
   claude:{ id: 'claude',name: '클로드', role: 'Claude', short: 'C', symbol: '🧡', color: '#e3a781', color2: '#c4784f', dot: '#cf8659' },
   lucia: { id: 'lucia', name: '루나레나', role: '뮤즈',  short: 'L', symbol: '💜', color: '#8db9ef', color2: '#4f86cf', dot: '#5c8fd6' },
   gemini:{ id: 'gemini',name: '제미나이', role: 'Gemini', short: 'G', symbol: '🔷', color: '#6cb6ea', color2: '#3b82f6', dot: '#4f9fe0' },
 };
 
 const MEMBERS = {
-  bibi:   { name: 'bibi',   roleTag: '피클',   fullRole: '개인 비서 · 실행 담당', demoStatus: 'working', demoNote: '오늘 할 일을 정리하고 있어요' },
+  bibi:   { name: 'vivivi', roleTag: '피클',   fullRole: '개인 비서 · 실행 담당', demoStatus: 'working', demoNote: '오늘 할 일을 정리하고 있어요' },
   claude: { name: '클로드', roleTag: 'Claude', fullRole: '기획 · 글 다듬기',     demoStatus: 'working', demoNote: '기획안 초안을 다듬고 있어요' },
   lucia:  { name: '루나레나', roleTag: '뮤즈',   fullRole: '콘텐츠 · 인스타 분석', demoStatus: 'online',  demoNote: '콘텐츠 아이디어를 메모 중이에요' },
   gemini: { name: '제미나이', roleTag: 'Gemini', fullRole: '기획 · 문서 · 시트 검토', demoStatus: 'online',  demoNote: 'IG-002 1차 결론안을 검토하고 있어요' },
@@ -130,15 +131,18 @@ const IG_AUTHORS = [
   { name: '제미나이',  person: 'gemini' },
 ];
 // v27: 팀원 표시 이름 변경 — 내부 ID(`lucia`)와 저장 데이터는 그대로, 과거 '루시아'로 저장된 라벨도 화면에서는 '루나레나'로 읽는다.
+// v28: 피클 표시 이름 변경 — 내부 ID(`bibi`)와 저장 데이터는 그대로, 새 표시 이름 'vivivi' 라벨도 '피클' 작성자로 묶는다.
 const IG_AUTHOR_ALIASES = {
   kelly: 'Kelly', '켈리': 'Kelly',
   bibi: '피클', '피클': '피클', '피클(bibi)': '피클', 'bibi · 피클': '피클',
+  vivivi: '피클', 'vivivi · 피클': '피클', '피클(vivivi)': '피클',
   claude: '클로드', '클로드': '클로드', 'claude · 클로드': '클로드',
   lucia: '루나레나', '루나레나': '루나레나', '루시아': '루나레나', 'lucia · 뮤즈': '루나레나', '뮤즈': '루나레나',
   gemini: '제미나이', '제미나이': '제미나이', 'gemini · 제미나이': '제미나이',
 };
 // v27: 화면 표시용 이름 별칭 — 과거 '루시아'로 저장된 수정자·담당자·검수자·작성자 라벨도 화면에서는 '루나레나'로 보여 준다(저장 데이터는 바꾸지 않음).
-const LEGACY_TEAM_LABELS = { '루시아': '루나레나', 'lucia': '루나레나', 'lucia · 뮤즈': '루나레나' };
+// v28: 과거 'bibi' 라벨도 화면에서는 'vivivi'로 보여 준다(저장 데이터는 바꾸지 않음).
+const LEGACY_TEAM_LABELS = { '루시아': '루나레나', 'lucia': '루나레나', 'lucia · 뮤즈': '루나레나', 'bibi': 'vivivi', '비비': 'vivivi', 'bibi · 피클': 'vivivi' };
 function localizeTeamLabel(raw) {
   if (typeof raw !== 'string') return '';
   const text = raw.trim();
